@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "replix-check"
+version = "0.1.0"
+description = "Read-only 3D print pre-flight & volumetric flow bottleneck diagnostics for OrcaSlicer 2.5+ (zero fabricated data, zero network). Part of Replix Core by 3DREPLIX."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "Benjamin Medina Mejía (3DREPLIX)", email = "benjamin@3dreplix.com"},
+]
+keywords = ["orcaslicer", "3d-printing", "gcode", "pre-flight", "calibration", "telemetry", "volumetric-flow", "replix-core"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://3dreplix.com"
+
+[project.scripts]
+replix-check = "replix_check.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["replix_check*"]

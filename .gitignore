@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+ejemplos_salida/
+dist/*.zip
+dist/orcacloud_upload/
+docs/PUBLICAR_ORCACLOUD_HUB.md
+.DS_Store
+Thumbs.db

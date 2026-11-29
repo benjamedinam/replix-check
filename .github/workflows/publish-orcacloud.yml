@@ -1,0 +1,40 @@
+name: Build, Test & Publish Replix Check
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests (portable pure stdlib)
+        run: python -m unittest discover -s tests -v
+
+      - name: Build single-file OrcaSlicer plugin
+        run: |
+          python scripts/empaquetar_plugin_orca.py
+          cp dist/replix_check_orca.py dist/replix_check_any.py
+          python -m py_compile dist/replix_check_any.py
+
+      - name: Upload built plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: replix-check-orcacloud
+          path: |
+            dist/replix_check_any.py
+            dist/icon.png
+            dist/replix_check_icon_320.png
+
+  # Para activar publicación automática a OrcaCloud al crear tags v*:
+  # Sigue https://cloud.orcaslicer.com/wiki/#publish-from-github en
+  # OrcaCloud -> Edit plugin -> GitHub publishing y conecta este workflow.
