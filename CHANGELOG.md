@@ -2,6 +2,16 @@
 
 All notable changes to **Replix Check** will be documented in this file.
 
+## [0.2.0] - 2026-12-14
+
+### Changed
+- **Minimalist Diagnostic UX/UI Redesign (Dark & Light):** Calm, borderless 2-column layout derived from the official `Replix Check` logo palette (`#38BDF8`/`#1E5BC6` brand blue for normal flow & primary CTA, `#22C55E`/`#15803D` emerald for profile limit & healthy state, `#FF7956`/`#E85222` coral strictly for flow excess & critical blockers, `#F7B955`/`#B86407` amber for secondary warnings, dashed gray for undeclared fields).
+- **Zero-clutter header & popover:** Single-row top bar (`Abrir G-code`, `PDF`, `Opciones`), moving theme/style/language selectors (`Oscuro`/`Claro`, `Replix`/`Win 11`/`Orca`, `ES`/`EN`), `Leer perfil vivo`, `Adjuntar CSV`, `Comunidad`, and `Guía` into a clean popover. Zero emojis (100 % crisp inline SVG icons).
+- **Smart finding prioritization:** Measured physical findings (`HALLAZGO`, e.g. `PICO_FLUJO_CERCA_TECHO`, `BOQUILLA_LATON_ABRASIVO`) always sort above undeclared optional fields (`FALTANTE`, e.g. `CAMARA_NO_DEFINIDA`), which now live in a dedicated **Sin declarar / Missing** section.
+- **Enhanced volumetric flow & thermal SVG charts:** Two-tone `<clipPath>` curve (blue below profile limit, coral above) with exact excess layer span (`capas_exceso_inicio`–`capas_exceso_fin`, `exceso_pct`), and a minimum `±3 °C` Y-axis margin on the Layer-2 thermal telemetry chart so healthy `±0.5 °C` regulation never looks like sawtooth noise.
+- **Honest initial profile-only state (`solo_perfil`):** When opened before slicing a `.gcode`, clearly states that only the active OrcaSlicer preset is loaded (never claiming a G-code was evaluated) and surfaces the local printer preview alongside one-click `Abrir G-code` and `Guía` actions.
+- **Natural phrasing & transparency:** Singular/plural labels (`1 aviso` vs. `2 avisos`), `"Sin material"` instead of `"Declarada"` when nozzle material is unset, and explicit `plan/real %` disclosure on `R5` when real print time finishes faster than the slicer estimate.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

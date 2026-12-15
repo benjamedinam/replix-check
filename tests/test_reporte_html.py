@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import unittest
 
 from replix_check.diagnostico_cuello import diagnosticar
@@ -70,6 +72,69 @@ class TestReporteHtml(unittest.TestCase):
             self.assertNotIn("b-c-16", html)
             self.assertNotIn("detectar_slice", html)
 
+    def test_ritmo_v01_se_corrige_sin_mutar_origen_ni_alterar_un_120_real(self):
+        res = self._resultado_minimo()
+        rit = res["componentes"]["ritmo"]
+        rit.update(valor="120.0 %", detalle="744 s reales contra 1445 s planeados.")
+        res["cuello_botella"].update(tipo="ZONA_FUSION_BOQUILLA", resumen="Calentador firme y ritmo cumplido (120.0 %).")
+        html = generar_reporte_html(res)
+        datos = json.loads(html.split("let DATOS = ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual(datos["componentes"]["ritmo"]["valor"], "744 s vs 1445 s")
+        self.assertIn("sin freno de ejes", datos["cuello_botella"]["resumen"])
+        self.assertNotIn("120.0 %", html)
+        self.assertEqual(rit["valor"], "120.0 %")
+        rit["detalle"] = "100 s reales contra 120 s planeados."
+        self.assertIn("120.0 %", generar_reporte_html(res))
+
+    def test_comunidad_directa_y_por_opciones_sin_duplicar_en_header(self):
+        html = generar_reporte_html(self._resultado_minimo())
+        header = html.split("<header", 1)[1].split("</header>", 1)[0]
+        self.assertEqual(re.findall(r'<button id="([^"]+)"', header), ["btn-gcode-orca", "b-pdf", "b-options"])
+        pie = html.split('<footer class="flex spread app-footer">', 1)[1].split("</footer>", 1)[0]
+        self.assertRegex(pie, r'<button [^>]*onclick="toggleComm\(\)"[^>]*aria-controls="community-panel"')
+        self.assertIn("Replix Core", pie)
+        self.assertIn("3DREPLIX®", pie)
+        self.assertRegex(html, r'id="b-comm"[^>]*onclick="toggleComm\(\)"')
+        for ident in ("community-panel", "guide-panel", "print-sheet", "quick-chips", "pipe-tip",
+                      "orca-actions", "options-menu", "b-macos27", "b-win11", "b-orca", "b-light",
+                      "b-dark", "b-lang-es", "b-lang-en"):
+            self.assertEqual(html.split("<script>", 1)[0].count(f'id="{ident}"'), 1, ident)
+
+    def test_vernier_accesible_y_accion_contextual_bilingue(self):
+        html = generar_reporte_html(self._resultado_minimo())
+        for texto in ("Tope sano", "Clean ceiling", "Límite perfil", "Profile limit", "del tope sano",
+                      "Ver cómo cambiar boquilla", "How to fix nozzle", "Instala físicamente",
+                      "Impresora → Extrusor → Tipo de boquilla → Acero endurecido", 'aria-controls="nozzle-tip"',
+                      'for="vernier-sl"', 'setAttribute("aria-pressed"', 'id="fail-stripes"', 'url(#fail-stripes)',
+                      'stroke-dasharray="1 5"', 'class="pl-lbl pl-fail"', 'mm³/s (${objetivo})'):
+            self.assertIn(texto, html)
+        self.assertLess(html.index("if (bloqueo)"), html.index("else if (tieneVernier)"))
+        self.assertIn('copyBtn.classList.toggle("hidden", esSoloPerfil', html)
+        self.assertIn('accionFlujo && !bloqueo', html)
+
+    def test_piso_tipografico_y_contraste_aa(self):
+        html = generar_reporte_html(self._resultado_minimo())
+        css = html.split("<style>", 1)[1].split("@media print", 1)[0]
+        self.assertNotRegex(css, r"font-size:\s*(?:clamp\()?1[01](?:\.\d+)?px")
+        self.assertIn("--axis: clamp(11.5px", css)
+        self.assertIn("(max-width: 1150px)", css)
+        self.assertIn(".foot-location { display: none; }", css)
+
+        def luminancia(hexadecimal):
+            rgb = [int(hexadecimal[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+            lineal = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in rgb]
+            return sum(v * peso for v, peso in zip(lineal, (.2126, .7152, .0722)))
+
+        for modo in (".light", ":not(.light)"):
+            paleta = {}
+            for skin in ("", ".skin-orca"):
+                bloque = css.split(".app-shell" + skin + modo + " {", 1)[1].split("}", 1)[0]
+                paleta.update(re.findall(r"--([\w-]+): #([0-9A-Fa-f]{6})", bloque))
+                for tinta in ("quiet", "muted", "safe", "brand-blue"):
+                    for fondo in ("page", "panel", "soft"):
+                        a, b = sorted(map(luminancia, [paleta[tinta], paleta[fondo]]))
+                        self.assertGreaterEqual((b + .05) / (a + .05), 4.5, (modo, skin, tinta, fondo))
+
     def test_colores_invalidos_se_filtran_en_diagnostico(self):
         res = self._resultado_minimo()
         an = {
@@ -93,6 +158,31 @@ class TestReporteHtml(unittest.TestCase):
         # B2: sólo hex estrictos sobreviven en colores_filamento
         self.assertEqual(res_xss["contexto"]["colores_filamento"], ["#EC0000", "#00FF00"])
         self.assertIsNotNone(res)
+
+    def test_v02_interfaz_minimalista_controles_y_cero_emojis_toolbar(self):
+        res = self._resultado_minimo()
+        html = generar_reporte_html(res, tema_inicial="macos27-dark")
+        # Controles de la nueva interfaz minimalista v0.2
+        for token in (
+            'id="orca-actions"',
+            'id="options-menu"',
+            'id="list-findings"',
+            'id="list-missing"',
+            'id="vernier-strip"',
+            'id="b-lang-en"',
+            'id="b-lang-es"',
+            'function renderPlotFlow(',
+            'function renderPlotThermal(',
+            'function renderPlotSteps(',
+            'function renderEmptyStage(',
+            'obj - 3.0',
+            'obj + 3.0',
+        ):
+            self.assertIn(token, html)
+        # Cero emojis crudos en el esqueleto HTML del header y main
+        parte_html = html.split("<script>", 1)[0]
+        for emoji in ("🔍", "📊", "🔥", "⚙️", "📄", "🎨", "📖", "🚀", "✅", "⚠️", "🔴", "🟡", "🟢"):
+            self.assertNotIn(emoji, parte_html)
 
 
 if __name__ == "__main__":

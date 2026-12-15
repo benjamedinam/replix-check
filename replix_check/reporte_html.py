@@ -1,26 +1,26 @@
-"""Generador HTML 100 % offline de Replix Check v0.1 — Layout Bento a pantalla completa con 6 temas.
+"""Generador HTML 100 % offline de Replix Check v0.2 — Interfaz minimalista con ADN del logo 3DREPLIX®.
 
-Características clave:
-- Un solo layout Bento limpio a pantalla completa (100 % ancho y alto en OrcaSlicer) con 6 temas:
-  macOS 27 Glass, Windows 11 Fluent 2 (Mica) y OrcaSlicer 2.5 Nativo, en Oscuro y Claro.
-- Cero popups de permisos (`Low risk`): acciones oficiales (`⚙ Perfil`, `📄 G-code`, `📈 CSV`),
-  aviso sutil de un solo paso para activar `Slicing pipeline` automático, cero escaneo de `%TEMP%`.
-- Gráfica viva en todos los modos:
-  * Capa 1 (Slice plate): curva real de flujo volumétrico capa por capa contra el límite del perfil.
-  * Calibración Max Flow: escalones de flujo interactivos con el slider de vernier.
-  * Capa 2 (G-code vs. Impresión real con CSV): estabilidad térmica real por capa.
-- Tira rápida de chequeo físico (PA, Ventilador, Retracción, Capa, Cama, Parámetros) + lista completa
-  de avisos R1–R6 + tarjetas con datos reales de plan G-code cuando aún no hay CSV.
-- Botón `🖨 PDF` (`@media print` Mini Ficha de Pre-vuelo de 1 hoja Carta estilo `pdf_estilo.py` de Replix Core).
-- Panel `💬 Comunidad` 100 % offline (opt-in anónimo: JSON sin nombres de archivo ni secretos + selector
-  de resultado + buzón "¿Qué parámetro quieres que midamos?" + `@3dreplix` / `benjamin@3dreplix.com`).
-- Guía interactiva plegable ("Qué haces tú · Qué hace Replix — G-code vs. Impresión real").
-- Traducción completa ES / EN, escape XSS estricto (`escHtml`) y cero URLs `http://`/`https://` externas.
+Características clave v0.2:
+- Diseño ultra-limpio tipo instrumento de ingeniería (Oscuro y Claro, más acentos de estilo macOS / Win 11 / Orca
+  accesibles desde el menú Opciones) con ajuste exacto sin scroll forzado en 1366×780 y sin recortes en 1100×660.
+- Paleta directa del logo oficial de Replix Check / 3DREPLIX®:
+  * Azul de marca (`#7DD3FC`/`#38BDF8` oscuro · `#1E5BC6`/`#0284C7` claro) para curva normal y acciones.
+  * Verde esmeralda (`#10B981`/`#22C55E` · `#15803D`) para el límite seguro del perfil y estados OK.
+  * Coral (`#FF7956` · `#E85222`) reservado exclusivamente al exceso de flujo y bloqueos críticos.
+  * Ámbar (`#F7B955` · `#B86407`) para avisos físicos secundarios; gris punteado para datos sin declarar.
+- Gráfica SVG nítida (`vector-effect="non-scaling-stroke"`) para los 4 modos reales:
+  1. G-code normal (flujo por capa con recorte azul/coral sobre límite y banda de capas excedidas).
+  2. Primer uso sólo perfil (100 % honesto "Aún sin G-code", foto real de impresora + botones accionables).
+  3. Calibración Max Flowrate (barras interactivas + Vernier «Altura de falla» + Calidad 70 % / Velocidad 86 %).
+  4. Capa 2 con CSV real (estabilidad térmica con margen mínimo ±3 °C + ritmo plan/real trazable).
+- Cero popups (`Low risk`), cero emojis (100 % SVG), cero URLs externas (`http://`/`https://`), escape XSS estricto,
+  Mini Ficha PDF Carta de 1 hoja (`print-sheet`), panel Comunidad 100 % offline y traducción completa ES / EN.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 TEMAS_VALIDOS = (
@@ -43,13 +43,42 @@ def _json_seguro_en_script(datos: dict[str, Any]) -> str:
     )
 
 
+def _ajustar_ritmo_heredado(datos: dict[str, Any]) -> dict[str, Any]:
+    """Corrige el tope visual de v0.1 en pantalla y PDF sin modificar el JSON de origen."""
+    componentes = datos.get("componentes") or {}
+    ritmo = componentes.get("ritmo") or {}
+    patron = r"120(?:[.,]0+)?\s*%"
+    if not re.fullmatch(patron, str(ritmo.get("valor")).strip()):
+        return datos
+    tiempos = re.search(
+        r"(\d+)\s*s reales (?:contra|vs\.?) (\d+)\s*s planeados", ritmo.get("detalle") or ""
+    )
+    if not tiempos:
+        return datos
+    real, plan = map(int, tiempos.groups())
+    if not real or plan <= 1.2 * real:
+        return datos
+    valor = f"{real} s vs {plan} s"
+    actualizado = dict(
+        ritmo, etiqueta="Más rápido que plan", valor=valor,
+        detalle=f"{real} s reales vs. {plan} s planeados. Sin cuello cinemático.",
+    )
+    salida = dict(datos, componentes=dict(componentes, ritmo=actualizado))
+    cuello = datos.get("cuello_botella") or {}
+    if cuello.get("tipo") == "ZONA_FUSION_BOQUILLA":
+        resumen = re.sub(patron, valor, cuello.get("resumen") or "").replace("y ritmo cumplido", "y sin freno de ejes")
+        resumen = resumen.replace("); la falla en ", "). La falla en ")
+        salida["cuello_botella"] = dict(cuello, resumen=resumen)
+    return salida
+
+
 def generar_reporte_html(resultado: dict[str, Any], tema_inicial: str = "macos27-dark") -> str:
-    """Genera un archivo HTML autocontenido (cero CDN) a pantalla completa con los 6 temas."""
+    """Genera un archivo HTML autocontenido (cero CDN) minimalista v0.2 con temas Oscuro/Claro."""
     if tema_inicial not in TEMAS_VALIDOS:
         tema_inicial = "macos27-dark"
     estilo_ini, modo_ini = tema_inicial.split("-", 1)
-    datos_json = _json_seguro_en_script(resultado)
-    titulo_archivo = str((resultado.get("contexto") or {}).get("archivo_gcode") or "G-code")
+    datos_json = _json_seguro_en_script(_ajustar_ritmo_heredado(resultado))
+    titulo_archivo = str((resultado.get("contexto") or {}).get("archivo_gcode") or "Replix Check")
     titulo_safe = titulo_archivo.replace("<", "").replace(">", "")
 
     return (
@@ -61,474 +90,557 @@ def generar_reporte_html(resultado: dict[str, Any], tema_inicial: str = "macos27
 
 
 _PLANTILLA_HTML = r"""<!DOCTYPE html>
-<html lang="es">
+<html lang="es-MX">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Replix Check — __TITULO__</title>
 <style>
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { width: 100%; height: 100%; min-height: 100vh; -webkit-font-smoothing: antialiased; }
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Roboto, system-ui, sans-serif;
-  transition: background 0.25s ease, color 0.25s ease;
-  overflow-x: hidden;
+:root {
+  --brand-green: #10B981;
+  --spacer: clamp(14px, 2.3vh, 22px);
+  --edge: clamp(20px, calc(7vw - 40px), 72px);
+  --gutter: clamp(24px, calc(4.6vw - 20px), 54px);
+  --text: clamp(14px, 1.1vw, 15.5px);
+  --small: clamp(12.5px, 0.98vw, 14px);
+  --axis: clamp(11.5px, 0.88vw, 13px);
+  --row: clamp(19px, 2.6vh, 24px);
 }
+*, *::before, *::after { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+body, h1, h2, p, figure, ul, dl, dd { margin: 0; }
 .hidden { display: none !important; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.flex { display: flex; }
-.flex-col { flex-direction: column; }
-.items-center { align-items: center; }
-.justify-between { justify-content: space-between; }
-.flex-wrap { flex-wrap: wrap; }
-.gap-1 { gap: 4px; }
-.gap-2 { gap: 8px; }
-.gap-3 { gap: 12px; }
-.w-full { width: 100%; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0;
+  clip-path: inset(50%); white-space: nowrap; overflow: hidden;
+}
 
-/* ================= CONTENEDOR A PANTALLA COMPLETA ================= */
+/* ================= PALETA DEL LOGO 3DREPLIX® (CLARO Y OSCURO) ================= */
 .app-shell {
   width: 100%;
   min-height: 100vh;
-  padding: 10px 14px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  background: var(--bg-app);
-  color: var(--txt);
-  font-family: var(--font);
-  transition: background 0.3s ease, color 0.2s ease;
+  background: var(--page);
+  color: var(--ink);
+  font: 400 var(--text)/1.4 var(--font);
+  font-variant-numeric: tabular-nums;
+  transition: background 0.18s ease, color 0.15s ease;
+  overflow-x: hidden;
+}
+.app-shell.light {
+  color-scheme: light;
+  --page: #FCFDFE;
+  --ink: #14171C;
+  --body: #263344;
+  --muted: #43546A;
+  --quiet: #4D6076;
+  --rule: #DCE3EB;
+  --outline: #CAD4DF;
+  --soft: #ECF1F6;
+  --panel: #FFFFFF;
+  --brand-blue: #1E5BC6;
+  --flow: #0284C7;
+  --action: #1E5BC6;
+  --on-action: #FFFFFF;
+  --safe: #116E36;
+  --limit: #15803D;
+  --safe-tint: #ECFDF5;
+  --hot: #BC3B12;
+  --excess: #E85222;
+  --hot-tint: #FFEDE5;
+  --amber: #914C06;
+  --amber-tint: #FEF3C7;
+  --ring: #FFFFFF;
+  --fill-opacity: .13;
+  --band-opacity: .075;
+  --peak-opacity: .24;
+  --shadow: 0 12px 36px rgba(15, 23, 42, 0.12);
+}
+.app-shell:not(.light) {
+  color-scheme: dark;
+  --page: #101317;
+  --ink: #F3F6FA;
+  --body: #D9E1E9;
+  --muted: #BFCCDA;
+  --quiet: #ACBCCD;
+  --rule: #2B333D;
+  --outline: #3D4956;
+  --soft: #202731;
+  --panel: #181E25;
+  --brand-blue: #7DD3FC;
+  --flow: #38BDF8;
+  --action: #7DD3FC;
+  --on-action: #09202F;
+  --safe: #22C55E;
+  --limit: #10B981;
+  --safe-tint: rgba(34, 197, 94, 0.14);
+  --hot: #FF825E;
+  --excess: #FF7956;
+  --hot-tint: #36221E;
+  --amber: #F7B955;
+  --amber-tint: rgba(247, 185, 85, 0.14);
+  --ring: #647283;
+  --fill-opacity: .16;
+  --band-opacity: .09;
+  --peak-opacity: .31;
+  --shadow: 0 14px 40px rgba(0, 0, 0, 0.48);
 }
 
-/* ================= 6 TEMAS (3 ESTILOS × OSCURO / CLARO) ================= */
+/* Sutiles variaciones de estilo (conservando siempre la limpieza minimalista) */
 .app-shell.skin-macos27 {
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  --bg-app: linear-gradient(140deg, #07101d 0%, #0d1528 50%, #0f1021 100%);
-  --card: linear-gradient(155deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%);
-  --pill: rgba(255, 255, 255, 0.10);
-  --pill-act: rgba(255, 255, 255, 0.24);
-  --bdr: rgba(255, 255, 255, 0.19);
-  --rim: rgba(255, 255, 255, 0.40);
-  --txt: #ffffff;
-  --mut: rgba(255, 255, 255, 0.70);
-  --acc: #0a84ff;
-  --acc2: #64d2ff;
-  --acc-btn: linear-gradient(135deg, #007aff, #38bdf8);
-  --acc-txt: #ffffff;
-  --ok: #30d158;
-  --ok-bg: rgba(48, 209, 88, 0.16);
-  --warn: #ffd60a;
-  --warn-bg: rgba(255, 214, 10, 0.15);
-  --err: #ff453a;
-  --err-bg: rgba(255, 69, 58, 0.17);
-  --track: rgba(255, 255, 255, 0.14);
-  --grid: rgba(255, 255, 255, 0.11);
-  --r-card: 18px;
-  --r-tile: 14px;
-  --r-btn: 999px;
-  --blur: blur(30px) saturate(180%);
-  --shadow: inset 0 1px 0.5px var(--rim), 0 10px 26px -12px rgba(0, 0, 0, 0.30);
-}
-.app-shell.skin-macos27.light {
-  --bg-app: linear-gradient(145deg, #e0f2fe 0%, #eef2ff 50%, #ecfdf5 100%);
-  --card: linear-gradient(155deg, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.56) 100%);
-  --pill: rgba(255, 255, 255, 0.62);
-  --pill-act: rgba(255, 255, 255, 0.95);
-  --bdr: rgba(255, 255, 255, 0.80);
-  --rim: rgba(255, 255, 255, 0.96);
-  --txt: #0f172a;
-  --mut: rgba(15, 23, 42, 0.66);
-  --acc: #007aff;
-  --acc2: #0284c7;
-  --acc-btn: linear-gradient(135deg, #007aff, #0ea5e9);
-  --acc-txt: #ffffff;
-  --ok: #15803d;
-  --ok-bg: rgba(21, 128, 61, 0.13);
-  --warn: #b45309;
-  --warn-bg: rgba(180, 83, 9, 0.13);
-  --err: #dc2626;
-  --err-bg: rgba(220, 38, 38, 0.13);
-  --track: rgba(15, 23, 42, 0.10);
-  --grid: rgba(15, 23, 42, 0.09);
-  --shadow: inset 0 1px 0.5px var(--rim), 0 8px 22px -10px rgba(15, 23, 42, 0.14);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --rad: 8px;
 }
 .app-shell.skin-win11 {
-  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --bg-app: #202020;
-  --card: rgba(255, 255, 255, 0.055);
-  --pill: rgba(255, 255, 255, 0.06);
-  --pill-act: rgba(96, 205, 255, 0.18);
-  --bdr: rgba(255, 255, 255, 0.09);
-  --rim: rgba(255, 255, 255, 0.07);
-  --txt: #ffffff;
-  --mut: rgba(255, 255, 255, 0.68);
-  --acc: #60cdff;
-  --acc2: #60cdff;
-  --acc-btn: #60cdff;
-  --acc-txt: #000000;
-  --ok: #6ccb5f;
-  --ok-bg: rgba(108, 203, 95, 0.14);
-  --warn: #fce100;
-  --warn-bg: rgba(252, 225, 0, 0.14);
-  --err: #ff99a4;
-  --err-bg: rgba(255, 153, 164, 0.16);
-  --track: rgba(255, 255, 255, 0.11);
-  --grid: rgba(255, 255, 255, 0.08);
-  --r-card: 8px;
-  --r-tile: 6px;
-  --r-btn: 5px;
-  --blur: blur(18px) saturate(130%);
-  --shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
-}
-.app-shell.skin-win11.light {
-  --bg-app: #f3f3f3;
-  --card: rgba(255, 255, 255, 0.88);
-  --pill: rgba(0, 0, 0, 0.045);
-  --pill-act: rgba(0, 103, 192, 0.12);
-  --bdr: rgba(0, 0, 0, 0.09);
-  --rim: rgba(255, 255, 255, 0.80);
-  --txt: #1a1a1a;
-  --mut: rgba(0, 0, 0, 0.64);
-  --acc: #0067c0;
-  --acc2: #0067c0;
-  --acc-btn: #0067c0;
-  --acc-txt: #ffffff;
-  --ok: #0f7b0f;
-  --ok-bg: rgba(15, 123, 15, 0.11);
-  --warn: #9d5d00;
-  --warn-bg: rgba(157, 93, 0, 0.12);
-  --err: #c42b1c;
-  --err-bg: rgba(196, 43, 28, 0.12);
-  --track: rgba(0, 0, 0, 0.09);
-  --grid: rgba(0, 0, 0, 0.08);
-  --shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --rad: 6px;
 }
 .app-shell.skin-orca {
   --font: "Inter", "Segoe UI", Roboto, system-ui, sans-serif;
-  --bg-app: #1c1e21;
-  --card: rgba(37, 39, 43, 0.92);
-  --pill: #1a1c1e;
-  --pill-act: rgba(0, 174, 66, 0.18);
-  --bdr: #36393f;
-  --rim: rgba(255, 255, 255, 0.04);
-  --txt: #e4e6eb;
-  --mut: #9ba1a8;
-  --acc: #00ae42;
-  --acc2: #4ade80;
-  --acc-btn: #00ae42;
-  --acc-txt: #ffffff;
-  --ok: #4ade80;
-  --ok-bg: rgba(0, 174, 66, 0.16);
-  --warn: #ffb300;
-  --warn-bg: rgba(255, 179, 0, 0.14);
-  --err: #ff5252;
-  --err-bg: rgba(255, 82, 82, 0.16);
-  --track: #31343a;
-  --grid: rgba(255, 255, 255, 0.055);
-  --r-card: 6px;
-  --r-tile: 5px;
-  --r-btn: 4px;
-  --blur: none;
-  --shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  --rad: 5px;
 }
-.app-shell.skin-orca.light {
-  --bg-app: #eef1f5;
-  --card: rgba(255, 255, 255, 0.96);
-  --pill: #eaedf2;
-  --pill-act: rgba(0, 156, 59, 0.14);
-  --bdr: #d5dae2;
-  --rim: rgba(255, 255, 255, 0.80);
-  --txt: #1e293b;
-  --mut: #64748b;
-  --acc: #009c3b;
-  --acc2: #008030;
-  --acc-btn: #009c3b;
-  --acc-txt: #ffffff;
-  --ok: #008030;
-  --ok-bg: rgba(0, 156, 59, 0.12);
-  --warn: #b45309;
-  --warn-bg: rgba(180, 83, 9, 0.12);
-  --err: #dc2626;
-  --err-bg: rgba(220, 38, 38, 0.12);
-  --track: #dbe0e8;
-  --grid: rgba(15, 23, 42, 0.06);
-  --shadow: 0 3px 12px rgba(15, 23, 42, 0.07);
+.app-shell.skin-orca:not(.light) {
+  --page: #191B1F;
+  --panel: #22252A;
+  --soft: #282C33;
+  --rule: #32363E;
+  --outline: #424751;
 }
+.app-shell.skin-orca.light { --page: #F6F8FA; }
 
-/* ================= BARRA SUPERIOR ÚNICA ULTRA-COMPACTA ================= */
-.top-toolbar {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 8px 14px; border-radius: var(--r-card);
-  background: var(--card); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--bdr); box-shadow: var(--shadow);
+/* ================= ESTRUCTURA PRINCIPAL 100vh SIN RECORTE ================= */
+.app-frame {
+  width: min(calc(100% - 2 * var(--edge)), 1500px);
+  height: 100vh;
+  height: 100dvh;
+  min-height: 590px;
+  margin-inline: auto;
+  display: grid;
+  grid-template-rows: clamp(54px, 8.6vh, 80px) clamp(48px, 7.6vh, 72px) minmax(0, 1fr) clamp(40px, 6.2vh, 56px);
+  position: relative;
 }
-.tb-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.tb-sep { width: 1px; height: 20px; background: var(--bdr); margin: 0 3px; }
-.live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); flex-shrink: 0; }
-.seg-group {
-  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
-  border-radius: var(--r-btn); background: var(--pill); border: 1px solid var(--bdr);
-}
-.mini-btn {
-  padding: 5px 12px; border-radius: var(--r-btn); font-size: 13px; font-weight: 600; line-height: 1.35;
-  cursor: pointer; border: 1px solid transparent; background: transparent; color: var(--mut);
-  transition: all 0.14s ease; white-space: nowrap;
-}
-.mini-btn:hover { color: var(--txt); background: var(--pill-act); }
-.mini-btn.active { background: var(--acc); color: var(--acc-txt); border-color: var(--acc); }
-.mini-btn.outlined { border-color: var(--bdr); background: var(--pill); color: var(--txt); }
-.mini-btn.outlined:hover { border-color: var(--acc); }
-.mini-btn.orca-accent { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
-.mini-btn.orca-accent:hover { background: var(--ok); color: #000; }
+.flex { display: flex; align-items: center; }
+.spread { justify-content: space-between; }
+.icon { flex: none; width: 18px; height: 18px; }
 
-/* ================= TIP SUTIL DE UN SOLO PASO (PIPELINE SIN POPUPS) ================= */
+/* ================= 1. HEADER LIMPIO DE 1 SOLA FILA ================= */
+.top-header { gap: 12px; min-width: 0; }
+.header-left { min-width: 0; gap: 0; overflow: hidden; }
+.identity {
+  gap: 10px; font-size: clamp(18px, 1.48vw, 22px); font-weight: 700;
+  letter-spacing: -0.04em; white-space: nowrap; flex-shrink: 0;
+}
+.brand-mark { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.brand-mark svg { width: clamp(30px, 4.4vh, 38px); height: auto; }
+.identity .brand-accent { color: var(--brand-blue); }
+.sep { width: 1px; height: 1.2em; background: var(--rule); margin-inline: clamp(12px, 1.45vw, 24px); flex-shrink: 0; }
+.top-header .sep { height: 20px; background: var(--outline); }
+.file-chip {
+  gap: 8px; font-size: var(--small); color: var(--body);
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.file-chip .icon { color: var(--muted); }
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tools { gap: 8px; flex-shrink: 0; }
+
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font: inherit; font-size: var(--small); font-weight: 600; letter-spacing: -0.012em;
+  height: clamp(32px, 4.5vh, 38px); padding-inline: clamp(11px, 0.95vw, 16px);
+  border-radius: var(--rad); border: 1px solid var(--outline);
+  color: var(--ink); background: transparent; cursor: pointer; white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.ui-btn:hover { background: var(--soft); }
+.ui-btn.active { border-color: var(--brand-blue); color: var(--brand-blue); background: var(--soft); }
+.ui-btn .icon { width: 16px; height: 16px; color: var(--body); }
+.ui-btn.active .icon { color: var(--brand-blue); }
+button:focus-visible, .vernier-sl:focus-visible { outline: 2px solid var(--brand-blue); outline-offset: 3px; }
+
+/* ================= 2. FRANJA DE CONTEXTO DE HARDWARE ================= */
+.summary-bar {
+  border-block: 1px solid var(--rule);
+  gap: 12px; min-width: 0; font-size: var(--small); color: var(--body);
+}
+.machine-cluster { gap: 0; min-width: 0; overflow: hidden; }
+.summary-item { gap: 8px; white-space: nowrap; min-width: 0; }
+#hw-nozzle { flex-shrink: 0; }
+.summary-item .icon { width: 18px; height: 18px; color: var(--muted); }
+.model-item { color: var(--ink); font-weight: 650; }
+.model-item .icon { color: var(--brand-blue); }
+.model-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24vw; }
+.mat-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 20vw; }
+.duration-cluster { gap: clamp(16px, 2vw, 32px); flex-shrink: 0; }
+.swatches { display: inline-flex; align-items: center; margin-right: 2px; flex-shrink: 0; }
+.swatches i {
+  width: 15px; height: 15px; border: 1px solid var(--ring); border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--page); display: inline-block;
+}
+.swatches i + i { margin-left: -3px; }
+.swatches i:first-child { border-color: #596477; }
+
+/* ================= TIP SUTIL DE PIPELINE Y PANELES FLOTANTES ================= */
 .pipe-tip {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 8px 14px; border-radius: var(--r-tile);
-  background: var(--ok-bg); border: 1px solid var(--ok);
-  font-size: 13.5px; line-height: 1.45;
+  position: fixed; top: clamp(58px, 9vh, 84px); left: 50%; transform: translateX(-50%);
+  z-index: 45; max-width: min(760px, calc(100vw - 32px));
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 10px 14px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--limit); box-shadow: var(--shadow);
+  font-size: 13px; color: var(--body); line-height: 1.45;
 }
 .pipe-tip code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px; font-weight: 700; padding: 2px 6px; border-radius: 5px;
-  background: var(--pill); color: var(--txt);
+  font-size: 12.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px;
+  background: var(--soft); color: var(--ink);
 }
 
-/* ================= PANELES DESPLEGABLES (GUÍA / COMUNIDAD) ================= */
+.options-menu {
+  position: fixed; top: clamp(54px, 8.2vh, 78px); right: max(var(--edge), calc(50vw - 750px));
+  z-index: 50; width: 288px; padding: 14px 16px;
+  background: var(--panel); color: var(--body);
+  border: 1px solid var(--outline); border-radius: 12px; box-shadow: var(--shadow);
+  font-size: 13.5px;
+}
+.opt-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.opt-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: 7px; border: none; background: transparent;
+  color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; text-align: left;
+}
+.opt-item:hover { background: var(--soft); }
+.opt-item .opt-sub { font-size: 12px; color: var(--muted); font-weight: 600; }
+.opt-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 4px; font-size: 13px; color: var(--muted);
+}
+.opt-seg { display: inline-flex; gap: 3px; background: var(--soft); padding: 3px; border-radius: 7px; }
+.opt-pill {
+  padding: 4px 9px; border-radius: 5px; border: none; background: transparent;
+  color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.opt-pill:hover { color: var(--ink); }
+.opt-pill.active { background: var(--panel); color: var(--brand-blue); box-shadow: 0 1px 3px rgba(0,0,0,0.16); }
+
+/* Drawer modal limpio para Guía y Comunidad */
+.drawer-backdrop {
+  position: fixed; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.45);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
 .drawer-panel {
-  border-radius: var(--r-card);
-  background: var(--card);
-  backdrop-filter: var(--blur);
-  -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--acc);
-  box-shadow: var(--shadow);
-  padding: 14px 16px;
+  width: min(860px, 100%); max-height: 88vh; overflow-y: auto;
+  background: var(--panel); color: var(--ink);
+  border: 1px solid var(--outline); border-radius: 14px; box-shadow: var(--shadow);
+  padding: 20px 22px;
 }
-.guide-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  margin-top: 10px;
-}
-@media (max-width: 860px) { .guide-grid { grid-template-columns: 1fr; } }
+.guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+@media (max-width: 780px) { .guide-grid { grid-template-columns: 1fr; } }
 .guide-step {
-  padding: 12px 14px;
-  border-radius: var(--r-tile);
-  background: var(--pill);
-  border: 1px solid var(--bdr);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  padding: 13px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--rule);
+  display: flex; flex-direction: column; gap: 7px;
 }
 .guide-num {
   display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; border-radius: 50%;
-  background: var(--acc); color: var(--acc-txt);
-  font-size: 13px; font-weight: 800; flex-shrink: 0;
+  background: var(--action); color: var(--on-action); font-size: 12.5px; font-weight: 800; flex-shrink: 0;
 }
 .guide-tag {
-  font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
-  padding: 2px 8px; border-radius: var(--r-btn); background: var(--ok-bg); color: var(--ok);
+  font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 2px 8px; border-radius: 999px; background: var(--safe-tint); color: var(--safe);
 }
-
-/* Panel Comunidad (100 % offline) */
-.comm-grid {
-  display: grid;
-  grid-template-columns: 1.45fr 1fr;
-  gap: 14px;
-  margin-top: 12px;
-}
-@media (max-width: 860px) { .comm-grid { grid-template-columns: 1fr; } }
+.comm-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; margin-top: 14px; }
+@media (max-width: 780px) { .comm-grid { grid-template-columns: 1fr; } }
 .comm-box {
-  padding: 13px 15px;
-  border-radius: var(--r-tile);
-  background: var(--pill);
-  border: 1px solid var(--bdr);
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
+  padding: 14px 16px; border-radius: 10px; background: var(--soft); border: 1px solid var(--rule);
+  display: flex; flex-direction: column; gap: 10px;
 }
 .comm-input {
-  width: 100%;
-  padding: 8px 11px;
-  border-radius: var(--r-tile);
-  border: 1px solid var(--bdr);
-  background: var(--bg-app);
-  color: var(--txt);
-  font-family: inherit;
-  font-size: 13.5px;
-  outline: none;
+  width: 100%; padding: 8px 11px; border-radius: 7px; border: 1px solid var(--outline);
+  background: var(--page); color: var(--ink); font: inherit; font-size: 13px; outline: none;
 }
-.comm-input:focus { border-color: var(--acc); }
+.comm-input:focus { border-color: var(--brand-blue); }
 .comm-json {
-  max-height: 130px;
-  overflow: auto;
-  padding: 9px 11px;
-  border-radius: 6px;
-  border: 1px solid var(--bdr);
-  background: rgba(0, 0, 0, 0.22);
-  font-size: 12px;
-  line-height: 1.42;
-  color: var(--txt);
-  white-space: pre-wrap;
-  word-break: break-word;
+  max-height: 130px; overflow: auto; padding: 9px 11px; border-radius: 7px;
+  border: 1px solid var(--rule); background: var(--page); font-size: 12px; line-height: 1.42;
+  color: var(--body); white-space: pre-wrap; word-break: break-word;
 }
-.light .comm-json { background: rgba(15, 23, 42, 0.06); }
 .contact-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 9px 12px; border-radius: var(--r-tile);
-  background: var(--card); border: 1px solid var(--bdr);
-  font-size: 13.5px;
+  padding: 9px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--rule);
 }
 
-/* ================= BENTO PRINCIPAL A PANTALLA COMPLETA ================= */
-.bento-main {
-  flex: 1;
+/* ================= 3. CUERPO PRINCIPAL (DIAGNÓSTICO + GRÁFICA | ASIDE) ================= */
+.main-split {
   display: grid;
-  grid-template-columns: minmax(360px, 4.4fr) minmax(460px, 7.6fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) max(34%, 342px);
+  padding-block: clamp(18px, 3.6vh, 40px);
   min-height: 0;
 }
-@media (max-width: 860px) { .bento-main { grid-template-columns: 1fr; } }
-.bento-card {
-  background: var(--card); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--bdr); box-shadow: var(--shadow); border-radius: var(--r-card); padding: 18px;
-}
-.bento-right { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-
-/* Tira de chequeo físico rápido en columna izquierda */
-.quick-chips {
+.diagnosis {
+  padding-right: var(--gutter);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-.q-chip {
-  padding: 8px 11px;
-  border-radius: var(--r-tile);
-  background: var(--pill);
-  border: 1px solid var(--bdr);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   min-width: 0;
+  min-height: 0;
 }
-.q-chip.warn { border-color: var(--warn); background: var(--warn-bg); }
-.q-chip.err { border-color: var(--err); background: var(--err-bg); }
-.q-chip-k { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mut); }
-.q-chip-v { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diag-head { min-width: 0; }
+.status-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.status {
+  color: var(--hot); text-transform: uppercase;
+  font-size: clamp(12px, 0.88vw, 12.5px); line-height: 1.35; font-weight: 700;
+  letter-spacing: 0.09em; gap: 8px;
+}
+.status.ok { color: var(--safe); }
+.status.warn { color: var(--amber); }
+.status.info { color: var(--brand-blue); }
+.status .icon { width: 18px; height: 18px; stroke-width: 1.9; }
 
-.diag-banner {
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 13px 16px; border-radius: var(--r-tile);
-  border: 1px solid var(--bdr); background: var(--card);
-  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+.mode-switch {
+  display: inline-flex; gap: 3px; padding: 3px; border-radius: 7px;
+  background: var(--soft); border: 1px solid var(--rule);
 }
-.diag-badge {
-  width: 28px; height: 28px; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-weight: 900; font-size: 15px; flex-shrink: 0;
+.mode-pill {
+  padding: 3px 10px; border-radius: 5px; border: none; background: transparent;
+  color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
 }
-.extra-avisos {
-  display: flex; flex-wrap: wrap; gap: 6px;
-  padding-top: 8px; border-top: 1px solid var(--bdr);
-}
-.aviso-pill {
-  font-size: 12.5px; font-weight: 600;
-  padding: 3px 10px; border-radius: var(--r-btn);
-  border: 1px solid var(--warn); background: var(--warn-bg); color: var(--txt);
-}
-.aviso-pill.rojo { border-color: var(--err); background: var(--err-bg); }
+.mode-pill.active { background: var(--panel); color: var(--brand-blue); box-shadow: 0 1px 2px rgba(0,0,0,0.16); }
+#goal-pills .active { background: var(--action); color: var(--on-action); text-decoration: underline; text-underline-offset: 3px; }
+#btn-nozzle:not(.hidden) ~ #goal-pills .active { background: var(--panel); color: var(--ink); }
 
-.tiles-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 560px) { .tiles-grid { grid-template-columns: 1fr; } }
-.hw-tile {
-  background: var(--card); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--bdr); box-shadow: var(--shadow); border-radius: var(--r-tile);
-  padding: 14px 16px; display: flex; align-items: center; gap: 14px;
+h1.hero-title {
+  margin: clamp(6px, 1.1vh, 13px) 0 clamp(4px, 0.8vh, 10px);
+  font-size: clamp(28px, min(2.9vw, 5.1vh), 46px);
+  line-height: 1.14; letter-spacing: -0.042em; font-weight: 680;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.36em; overflow-wrap: anywhere;
 }
-.hw-ic {
-  width: 44px; height: 44px; border-radius: 50%;
-  background: var(--pill); border: 1px solid var(--bdr);
-  display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0;
+.hero-badge {
+  color: var(--hot); background: var(--hot-tint);
+  font-size: 0.48em; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em;
+  padding: 0.28em 0.52em 0.32em; border-radius: 7px; white-space: nowrap;
 }
+.hero-badge.ok { color: var(--safe); background: var(--safe-tint); }
+.hero-badge.warn { color: var(--amber); background: var(--amber-tint); }
+.hero-badge.info { color: var(--brand-blue); background: var(--soft); }
 
-/* Escenario de impresora transparente + aura 1-16 colores */
-.printer-stage {
-  position: relative; width: 96px; height: 96px;
-  border-radius: var(--r-tile); background: var(--pill); border: 1px solid var(--bdr);
-  display: flex; align-items: center; justify-content: center;
-  overflow: hidden; flex-shrink: 0; isolation: isolate;
+.finding { color: var(--body); font-size: clamp(14px, 1.15vw, 17px); line-height: 1.4; overflow-wrap: anywhere; }
+.finding strong { color: var(--ink); font-weight: 650; }
+.advice {
+  margin-top: clamp(4px, 0.7vh, 8px); gap: 8px;
+  color: var(--body); font-size: clamp(13.5px, 1.05vw, 15.5px);
 }
-.printer-stage-aura {
-  position: absolute; inset: -16%; border-radius: inherit;
-  filter: blur(18px) saturate(140%); opacity: 0.80; z-index: 0;
-  transition: background 0.35s ease; pointer-events: none;
-}
-.printer-stage-ring {
-  position: absolute; inset: 0; border-radius: inherit; padding: 1.5px;
-  opacity: 0.88; z-index: 1; pointer-events: none;
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor; mask-composite: exclude;
-}
-.printer-stage-img {
-  position: relative; z-index: 2; width: 88%; height: 88%; object-fit: contain;
-  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.42)); transition: transform 0.22s ease;
-}
-.printer-stage:hover .printer-stage-img { transform: scale(1.05); }
-.swatch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.swatch-dot {
-  width: 15px; height: 15px; border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.42);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28); display: inline-block; flex-shrink: 0;
-}
-.light .swatch-dot { border-color: rgba(15, 23, 42, 0.24); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14); }
-.swatch-tag { font-size: 12.5px; font-weight: 700; color: var(--mut); margin-left: 4px; }
+.advice .icon { color: var(--brand-blue); stroke-width: 2; width: 17px; height: 17px; }
+.advice b { color: var(--brand-blue); font-weight: 650; }
 
-.primary-cta {
-  width: 100%; padding: 11px 16px; border-radius: var(--r-btn); border: none;
-  font-weight: 700; font-size: 15px; color: var(--acc-txt); background: var(--acc-btn);
-  cursor: pointer; box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.35);
-  transition: filter 0.15s ease, transform 0.12s ease;
+/* ================= ÁREA DE GRÁFICA SVG NÍTIDA ================= */
+.plot-figure {
+  display: grid;
+  padding: clamp(36px, 6.2vh, 62px) 12px clamp(40px, 6.8vh, 68px) 44px;
+  font-size: var(--axis); color: var(--muted); line-height: 1.15; font-weight: 500;
+  min-height: 0; position: relative;
 }
-.primary-cta:hover { filter: brightness(1.07); }
-.primary-cta:active { transform: scale(0.99); }
-
-input.bento-sl {
-  -webkit-appearance: none; appearance: none;
-  height: 6px; border-radius: 999px; background: var(--track); outline: none; flex: 1;
+.plot-figure.is-empty { padding: clamp(14px, 2.6vh, 26px) 0; }
+.plot-box { position: relative; width: 100%; height: 100%; min-height: 0; }
+.chart-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.chart-svg path, .chart-svg line { vector-effect: non-scaling-stroke; }
+.plot-box .pl-lbl, .plot-box .pl-dot { position: absolute; white-space: nowrap; }
+.pl-y { right: calc(100% + 12px); transform: translateY(-50%); }
+.pl-unit, .pl-layer { left: -44px; }
+.pl-unit { bottom: calc(100% + 11px); }
+.pl-layer, .pl-x { top: calc(100% + 13px); }
+.pl-x { transform: translateX(-50%); }
+.pl-bound, .pl-peak { color: var(--hot); font-weight: 700; }
+.pl-bound::before {
+  content: ""; position: absolute; bottom: calc(100% + 9px); left: 50%;
+  transform: translateX(-50%); height: 6px; width: 1.5px; background: var(--excess);
 }
-input.bento-sl::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none;
-  width: 24px; height: 16px; border-radius: 999px;
-  background: var(--acc); border: 2px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.32); cursor: pointer;
+.pl-safe { color: var(--safe); font-weight: 650; }
+.pl-limit, .pl-fail {
+  background: var(--page); border: 1px solid var(--outline); padding: 3px 7px;
+  border-radius: 6px; font-size: max(12px, 1em); font-weight: 700;
+}
+.pl-limit { right: 0; }
+.pl-fail { bottom: calc(100% + 5px); color: var(--hot); transform: translateX(-50%); }
+.pl-peak { font-size: 1.24em; letter-spacing: -0.02em; transform: translateX(-50%); }
+.pl-dot {
+  transform: translate(-50%, -50%); width: 11px; height: 11px;
+  background: var(--excess); border: 2px solid var(--page); border-radius: 50%;
 }
 
-.chart-card { flex: 1; min-height: 210px; display: flex; flex-direction: column; justify-content: space-between; }
-.chart-wrap { flex: 1; position: relative; min-height: 165px; }
+/* Estado inicial honesto (Sólo perfil · Sin G-code) */
+.empty-stage {
+  width: 100%; height: 100%; min-height: 160px;
+  display: flex; align-items: center; justify-content: center; gap: 22px;
+  padding: 20px 24px; border-radius: 12px;
+  background: var(--soft); border: 1px dashed var(--outline);
+}
+.empty-printer {
+  width: 96px; height: 96px; border-radius: 12px; background: var(--panel);
+  border: 1px solid var(--rule); display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0; overflow: hidden; padding: 6px;
+}
+.empty-printer img { width: 100%; height: 100%; object-fit: contain; }
+.empty-copy { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 480px; }
+.empty-copy h3 { margin: 0; font-size: 16.5px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+.empty-copy p { font-size: 13.5px; color: var(--muted); line-height: 1.45; }
+.empty-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
-.limits-box {
-  padding: 9px 14px; border-radius: var(--r-tile);
-  border: 1px solid var(--bdr); background: var(--card); font-size: 13px; color: var(--mut);
+/* ================= ZONA DE ACCIÓN (VERNIER + BOTÓN COPIAR) ================= */
+.bottom-actions { display: flex; flex-direction: column; gap: 10px; }
+.vernier-strip {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 9px 13px; border-radius: var(--rad);
+  background: var(--soft); border: 1px solid var(--rule);
+  font-size: var(--small);
 }
-.brand-mark {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; flex-shrink: 0;
+.vernier-lbl { color: var(--body); font-weight: 600; white-space: nowrap; }
+.vernier-sl {
+  -webkit-appearance: none; appearance: none; flex: 1; min-width: 120px;
+  height: 5px; border-radius: 999px; background: var(--outline); outline: none;
 }
-.brand-sub-pill {
-  font-size: 11.5px; font-weight: 700; letter-spacing: 0.01em;
-  padding: 2px 8px; border-radius: var(--r-btn);
-  background: var(--pill); border: 1px solid var(--bdr); color: var(--mut);
-  white-space: nowrap;
+.vernier-sl::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 20px; height: 14px; border-radius: 999px;
+  background: var(--action); border: 2px solid var(--page); cursor: pointer;
 }
-.footer-bar {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+.vernier-val { font-weight: 700; color: var(--ink); min-width: 56px; text-align: right; }
+.vernier-caps { display: inline-flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.actions-row { position: relative; gap: 12px; flex-wrap: wrap; }
+.actions-row .hint { flex: 1 1 150px; }
+#btn-nozzle { background: var(--hot); }
+.nozzle-tip {
+  position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 2; max-width: 100%;
+  padding: 12px 16px; border-radius: var(--rad); background: var(--panel);
+  border: 1px solid var(--hot); box-shadow: var(--shadow); color: var(--body);
 }
-.footer-origin {
-  font-size: 12px; font-weight: 600; color: var(--mut); white-space: nowrap;
+.nozzle-tip strong { display: block; color: var(--ink); margin-top: 4px; }
+.copy-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  border: none; border-radius: var(--rad);
+  height: clamp(40px, 5.8vh, 50px); padding: 0 clamp(15px, 1.4vw, 22px);
+  font: inherit; font-size: clamp(13.5px, 1.08vw, 15.5px); font-weight: 650;
+  color: var(--on-action); background: var(--action); cursor: pointer; white-space: nowrap;
+  transition: filter 0.14s ease, transform 0.1s ease;
 }
-details summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; align-items: center; }
-details summary::-webkit-details-marker { display: none; }
+.copy-btn:hover { filter: brightness(1.07); }
+.copy-btn:active { transform: scale(0.99); }
+.copy-btn .icon { width: 18px; height: 18px; stroke-width: 1.85; }
+.hint { color: var(--muted); font-size: var(--small); }
+
+/* ================= COLUMNA DERECHA (ASIDE SIN CAJAS PESADAS) ================= */
+.side-col {
+  padding-left: var(--gutter);
+  border-left: 1px solid var(--rule);
+  display: flex; flex-direction: column; justify-content: space-between;
+  gap: 12px; min-width: 0; min-height: 0; overflow-y: auto;
+}
+.side-section { min-width: 0; }
+.side-h2 {
+  font-size: clamp(16.5px, 1.32vw, 20px); line-height: 1.3; font-weight: 650;
+  letter-spacing: -0.03em; gap: 9px;
+}
+.count-pill {
+  border-radius: 5px; font-size: 12.5px; font-weight: 650; letter-spacing: 0;
+  background: var(--soft); color: var(--muted); min-width: 22px; text-align: center;
+  line-height: 21px; padding-inline: 5px;
+}
+.clean-list {
+  list-style: none; padding: 0; margin-top: var(--spacer);
+  display: grid; gap: calc(0.88 * var(--spacer));
+}
+.clean-list li {
+  display: grid; grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: clamp(9px, 0.8vw, 13px); align-items: center;
+  line-height: var(--row); letter-spacing: -0.012em; font-weight: 500;
+}
+.clean-list .icon { width: 19px; height: 19px; color: var(--amber); stroke-width: 1.75; }
+.clean-list li.is-hot .icon { color: var(--hot); }
+.clean-list li.is-ok .icon { color: var(--safe); }
+.clean-list li.is-info .icon { color: var(--brand-blue); }
+.clean-list strong { letter-spacing: -0.015em; white-space: nowrap; color: var(--ink); font-weight: 650; }
+.clean-list .item-title, .clean-list .detail { overflow-wrap: anywhere; }
+.clean-list .detail {
+  grid-column: 2 / -1; font-weight: 400; line-height: 1.38; margin-top: 2px;
+  letter-spacing: 0; color: var(--muted); font-size: var(--small);
+}
+.clean-list.unknown .icon { color: var(--quiet); }
+.clean-list.unknown .item-name { grid-column: 2 / -1; color: var(--body); }
+.side-col:has(#list-findings li:nth-child(4)) .clean-list { gap: 8px; margin-top: 10px; }
+.side-col:has(#list-findings li:nth-child(5)) { gap: 8px; --row: 18px; font-size: 14px; }
+.side-col:has(#list-findings li:nth-child(5)) .detail { font-size: 12px; }
+.side-hr { border: 0; margin: 0; height: 1px; background: var(--rule); flex-shrink: 0; }
+
+.phys-dl {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+.phys-dl dt { color: var(--muted); font-size: clamp(12px, 0.94vw, 13.5px); white-space: nowrap; }
+.phys-dl dd { margin-top: 4px; font-weight: 650; font-size: clamp(14px, 1.12vw, 16.5px); font-variant-numeric: tabular-nums; letter-spacing: -0.015em; color: var(--ink); white-space: nowrap; }
+.phys-dl .is-warn dd { color: var(--amber); }
+.phys-dl .is-hot dd { color: var(--hot); }
+
+/* ================= 4. FOOTER DISCRETO Y DESPLEGABLE DE LÍMITES ================= */
+.app-footer {
+  border-top: 1px solid var(--rule);
+  font-size: clamp(12px, 0.92vw, 13.5px); color: var(--quiet);
+  gap: 10px; position: relative;
+}
+.app-footer .icon { width: 15px; height: 15px; margin-right: 7px; }
+.foot-dot { width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: 0.65; margin-inline: 10px; display: inline-block; }
+.foot-brand {
+  border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer;
+  padding: 5px 0; border-radius: 5px; transition: color .15s ease;
+}
+.foot-brand b { letter-spacing: 0.03em; font-weight: 700; }
+.foot-brand svg { width: 14px; height: 14px; margin-left: 6px; }
+.foot-brand:hover, .foot-brand:focus-visible { color: var(--brand-blue); }
+.limits-trigger {
+  border: none; background: transparent; color: inherit; font: inherit;
+  cursor: pointer; padding: 4px 0; display: inline-flex; align-items: center;
+}
+.limits-trigger:hover { color: var(--ink); }
+.limits-popover {
+  position: fixed; bottom: clamp(46px, 7vh, 62px); left: max(var(--edge), calc(50vw - 750px));
+  z-index: 48; width: min(640px, calc(100vw - 32px)); padding: 14px 16px;
+  background: var(--panel); color: var(--body); border: 1px solid var(--outline);
+  border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px; line-height: 1.5;
+}
+
+/* ================= RESPONSIVIDAD REAL (1100×660, <1010px, <580px) ================= */
+@media screen and (max-width: 1150px) {
+  .foot-location { display: none; }
+  .sep { margin-inline: 10px; }
+  .swatches i + i { margin-left: -6px; }
+  .duration-cluster { gap: 12px; }
+  .model-txt, .mat-txt { white-space: normal; line-height: 1.3; max-height: 2.6em; }
+  .vernier-strip { gap: 8px; padding-inline: 9px; }
+  .empty-stage { padding: 12px; gap: 12px; }
+  .empty-btns button { padding-inline: 8px; }
+}
+@media (max-height: 700px) {
+  .main-split { padding-block: 3.1vh; }
+  .clean-list { gap: 12px; margin-top: 13px; }
+  .plot-figure { padding-block: 36px 42px; }
+  .pl-layer, .pl-x { top: calc(100% + 10px); }
+  .pl-bound::before { bottom: calc(100% + 6px); }
+  .side-col { gap: 9px; }
+  .bottom-actions { gap: 7px; }
+}
+@media screen and (max-width: 1010px) {
+  .app-frame { width: calc(100% - 36px); height: auto; grid-template-rows: auto; }
+  .summary-bar, .top-header, .app-footer { padding: 12px 0; flex-wrap: wrap; }
+  .main-split { grid-template-columns: 1fr; gap: 26px; }
+  .diagnosis { padding: 0; grid-template-rows: auto minmax(240px, 36vh) auto; }
+  .side-col { overflow-y: visible; border-left: none; border-top: 1px solid var(--rule); padding: 20px 0 0; gap: 20px; }
+}
+@media screen and (max-width: 580px) {
+  .app-frame { width: calc(100% - 24px); }
+  .identity { font-size: 16.5px; gap: 6px; }
+  .brand-mark svg { width: 26px; }
+  .machine-cluster { flex-wrap: wrap; gap: 8px; }
+  .machine-cluster .sep { display: none; }
+  h1.hero-title { font-size: 26px; }
+  .empty-stage { flex-direction: column; text-align: center; }
+}
 
 /* ================= MINI FICHA PDF (1 HOJA CARTA · ESTILO pdf_estilo.py) ================= */
 #print-sheet { display: none; }
@@ -539,10 +651,7 @@ details summary::-webkit-details-marker { display: none; }
   #print-sheet {
     display: block !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    color: #14171C;
-    background: #ffffff;
-    font-size: 9.5pt;
-    line-height: 1.35;
+    color: #14171C; background: #ffffff; font-size: 9.5pt; line-height: 1.35;
   }
   .ps-header {
     display: flex; justify-content: space-between; align-items: center;
@@ -552,309 +661,333 @@ details summary::-webkit-details-marker { display: none; }
   .ps-title { font-size: 13.5pt; font-weight: 800; color: #14171C; letter-spacing: -0.02em; }
   .ps-sub { font-size: 8.2pt; color: #526071; }
   .ps-meta { text-align: right; font-size: 8pt; color: #526071; font-family: ui-monospace, Consolas, monospace; }
-  .ps-banner {
-    padding: 8px 11px; border-radius: 6px; margin-bottom: 10px;
-    border-left: 4px solid #1E5BC6; background: #F4F6F9;
-  }
+  .ps-banner { padding: 8px 11px; border-radius: 6px; margin-bottom: 10px; border-left: 4px solid #1E5BC6; background: #F4F6F9; }
   .ps-banner.ok { border-left-color: #15803D; background: #ECFDF5; }
   .ps-banner.warn { border-left-color: #E8710A; background: #FFF7ED; }
   .ps-banner.err { border-left-color: #DC2626; background: #FEF2F2; }
-  .ps-kpis {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px;
-  }
-  .ps-kpi {
-    background: #F4F6F9; border: 1px solid #DCE2EA; border-radius: 6px; padding: 7px 9px;
-  }
+  .ps-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+  .ps-kpi { background: #F4F6F9; border: 1px solid #DCE2EA; border-radius: 6px; padding: 7px 9px; }
   .ps-kpi-k { font-size: 7.4pt; font-weight: 700; text-transform: uppercase; color: #526071; letter-spacing: 0.04em; }
   .ps-kpi-v { font-size: 12.5pt; font-weight: 800; color: #14171C; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; }
   .ps-kpi-s { font-size: 7.4pt; color: #526071; margin-top: 1px; }
-  .ps-sec-title {
-    font-size: 8.5pt; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em;
-    color: #1E5BC6; margin: 10px 0 5px;
-  }
-  .ps-chart-box {
-    border: 1px solid #DCE2EA; border-radius: 6px; padding: 6px 8px; background: #ffffff;
-  }
-  .ps-table {
-    width: 100%; border-collapse: collapse; font-size: 8.4pt; margin-top: 3px;
-  }
-  .ps-table th {
-    text-align: left; padding: 5px 7px; background: #14171C; color: #ffffff; font-weight: 700; font-size: 7.6pt;
-    text-transform: uppercase; letter-spacing: 0.03em;
-  }
+  .ps-sec-title { font-size: 8.5pt; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: #1E5BC6; margin: 10px 0 5px; }
+  .ps-chart-box { border: 1px solid #DCE2EA; border-radius: 6px; padding: 6px 8px; background: #ffffff; }
+  .ps-table { width: 100%; border-collapse: collapse; font-size: 8.4pt; margin-top: 3px; }
+  .ps-table th { text-align: left; padding: 5px 7px; background: #14171C; color: #ffffff; font-weight: 700; font-size: 7.6pt; text-transform: uppercase; letter-spacing: 0.03em; }
   .ps-table td { padding: 5px 7px; border-bottom: 1px solid #E2E8F0; vertical-align: top; }
   .ps-table tr:nth-child(even) td { background: #F8FAFC; }
-  .ps-tag {
-    display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 7.2pt; font-weight: 700;
-    font-family: ui-monospace, Consolas, monospace; background: #E2E8F0; color: #14171C;
-  }
+  .ps-tag { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 7.2pt; font-weight: 700; font-family: ui-monospace, Consolas, monospace; background: #E2E8F0; color: #14171C; }
   .ps-tag.ok { background: #DCFCE7; color: #166534; }
   .ps-tag.warn { background: #FFEDD5; color: #C2410C; }
   .ps-tag.err { background: #FEE2E2; color: #991B1B; }
-  .ps-footer {
-    margin-top: 10px; padding-top: 8px; border-top: 1.5px solid #DCE2EA;
-    display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 7.6pt; color: #526071;
-  }
+  .ps-footer { margin-top: 10px; padding-top: 8px; border-top: 1.5px solid #DCE2EA; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 7.6pt; color: #526071; }
   .ps-foot-box { background: #F4F6F9; border-radius: 5px; padding: 6px 8px; border: 1px solid #E2E8F0; }
 }
 </style>
 </head>
 <body>
 <div id="app-shell" class="app-shell skin-macos27">
+  <div class="app-frame">
 
-  <!-- BARRA SUPERIOR ÚNICA Y COMPACTA -->
-  <header class="top-toolbar">
-    <div class="tb-cluster">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 100 100" width="28" height="28" fill="none">
-          <path d="M4,12 Q4,4 12,4 H42 V16 H17 V27 H4 Z" fill="currentColor"/>
-          <rect x="19" y="18" width="10" height="9" fill="var(--acc2)"/>
-          <rect x="31" y="18" width="11" height="9" fill="var(--acc2)"/>
-          <path d="M45,4 H68 Q75,4 75,11 V17 H60 V27 H45 Z" fill="currentColor"/>
-          <path d="M4,30 H32 V55 H17 V67 H4 Z" fill="currentColor"/>
-          <path d="M35,45 H60 V57 H75 V62 Q75,67 70,67 H60 L67,79 H53 L45,67 H19 V57 H45 V55 H35 Z" fill="currentColor"/>
-          <rect x="63" y="20" width="12" height="16" fill="var(--acc2)"/>
-          <rect x="63" y="38" width="12" height="16" fill="var(--acc2)"/>
-          <path d="M77,20 H84 Q90,20 90,26 V48 Q90,54 84,54 H77 Z" fill="var(--acc2)"/>
-          <rect x="4" y="70" width="13" height="26" fill="currentColor"/>
-          <path d="M19,70 H32 V90 Q32,96 26,96 H19 Z" fill="currentColor"/>
-          <circle cx="79" cy="79" r="18" fill="var(--ok)"/>
-          <path d="M71.5,79.5 L76.8,84.8 L87.2,73.5" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </span>
-      <strong style="font-size:16px;letter-spacing:-0.015em;">Replix Check</strong>
-      <span class="brand-sub-pill">Replix Core · 3DREPLIX®</span>
-      <span class="live-dot"></span>
-      <span id="live-status" class="mono" style="font-size:13.5px;color:var(--mut);"></span>
+    <!-- 1. BARRA SUPERIOR MINIMALISTA (1 SOLA FILA) -->
+    <header class="flex spread top-header">
+      <div class="flex header-left">
+        <div class="flex identity">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 100 100" width="34" height="34" fill="none">
+              <path d="M4,12 Q4,4 12,4 H42 V16 H17 V27 H4 Z" fill="currentColor"/>
+              <rect x="19" y="18" width="10" height="9" fill="var(--brand-blue)"/>
+              <rect x="31" y="18" width="11" height="9" fill="var(--brand-blue)"/>
+              <path d="M45,4 H68 Q75,4 75,11 V17 H60 V27 H45 Z" fill="currentColor"/>
+              <path d="M4,30 H32 V55 H17 V67 H4 Z" fill="currentColor"/>
+              <path d="M35,45 H60 V57 H75 V62 Q75,67 70,67 H60 L67,79 H53 L45,67 H19 V57 H45 V55 H35 Z" fill="currentColor"/>
+              <rect x="63" y="20" width="12" height="16" fill="var(--brand-blue)"/>
+              <rect x="63" y="38" width="12" height="16" fill="var(--brand-blue)"/>
+              <path d="M77,20 H84 Q90,20 90,26 V48 Q90,54 84,54 H77 Z" fill="var(--brand-blue)"/>
+              <rect x="4" y="70" width="13" height="26" fill="currentColor"/>
+              <path d="M19,70 H32 V90 Q32,96 26,96 H19 Z" fill="currentColor"/>
+              <circle cx="79" cy="79" r="18" fill="var(--brand-green)"/>
+              <path d="M71.5,79.5 L76.8,84.8 L87.2,73.5" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span>Replix <span class="brand-accent">Check</span></span>
+        </div>
+        <i class="sep"></i>
+        <span class="flex file-chip" id="file-chip">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2.5H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8.5zM14 2.5v6h6M8 13h8m-8 4h5"/></svg>
+          <span id="live-status" class="file-name"></span>
+        </span>
+      </div>
 
-      <!-- Acciones vivas sin popups (sólo visibles dentro del plugin de OrcaSlicer) -->
-      <span id="orca-actions" class="tb-cluster hidden" style="margin-left:4px;">
-        <span class="tb-sep"></span>
-        <button id="btn-prof-orca" class="mini-btn orca-accent" onclick="orcaLeerPerfil()">⚙ Perfil</button>
-        <button id="btn-gcode-orca" class="mini-btn outlined" onclick="document.getElementById('in-orca-gcode').click()">📄 G-code</button>
-        <button id="btn-csv-orca" class="mini-btn outlined" onclick="document.getElementById('in-orca-csv').click()">📈 CSV</button>
+      <div class="flex tools">
+        <span id="orca-actions" class="flex hidden">
+          <button id="btn-gcode-orca" type="button" class="ui-btn" onclick="abrirSelectorGcode()">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 18V6a2 2 0 0 1 2-2h5l2.5 3h6a2 2 0 0 1 2 2v1M2.5 18l2.6-7a1.5 1.5 0 0 1 1.4-1h14.2a1.2 1.2 0 0 1 1.1 1.6l-2.5 6.9a2 2 0 0 1-1.9 1.3H4.2A1.7 1.7 0 0 1 2.5 18Z"/></svg>
+            <span id="lbl-open-gcode"></span>
+          </button>
+        </span>
         <input id="in-orca-gcode" type="file" accept=".gcode,.gco,.gz" class="hidden" onchange="orcaSubirArchivo(this, 'cargar_gcode')" />
         <input id="in-orca-csv" type="file" accept=".csv,.gz" class="hidden" onchange="orcaSubirArchivo(this, 'cargar_csv')" />
-      </span>
-    </div>
 
-    <div class="tb-cluster">
-      <button id="b-pdf" class="mini-btn outlined" onclick="exportarPdf()">🖨 PDF</button>
-      <button id="b-comm" class="mini-btn outlined" onclick="toggleComm()">💬 Comunidad</button>
-      <button id="b-guide" class="mini-btn outlined" onclick="toggleGuide()">? Guía</button>
-      <span class="tb-sep"></span>
-      <div id="grp-style" class="seg-group">
-        <button id="b-macos27" class="mini-btn" onclick="setEstilo('macos27')">macOS</button>
-        <button id="b-win11" class="mini-btn" onclick="setEstilo('win11')">Win 11</button>
-        <button id="b-orca" class="mini-btn" onclick="setEstilo('orca')">Orca</button>
-      </div>
-      <div id="grp-mode" class="seg-group">
-        <button id="b-dark" class="mini-btn" onclick="setModo('dark')">☾</button>
-        <button id="b-light" class="mini-btn" onclick="setModo('light')">☀</button>
-      </div>
-      <button id="b-lang" class="mini-btn outlined" onclick="toggleLang()">EN</button>
-    </div>
-  </header>
+        <button id="b-pdf" type="button" class="ui-btn" onclick="exportarPdf()">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8v12.4m-5-5 5 5 5-5M4 15v3.4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V15"/></svg>
+          <span>PDF</span>
+        </button>
 
-  <!-- TIP SUTIL (1 SOLA VEZ): ACTIVAR SLICING PIPELINE PARA AUTOMÁTICO SIN POPUPS -->
-  <div id="pipe-tip" class="pipe-tip hidden">
-    <span id="pipe-tip-txt"></span>
-    <button class="mini-btn outlined" onclick="cerrarPipeTip()">✕</button>
-  </div>
-
-  <!-- GUÍA INTERACTIVA "QUÉ HACES TÚ / QUÉ HACE REPLIX" (G-CODE VS IMPRESIÓN REAL) -->
-  <section id="guide-panel" class="drawer-panel hidden">
-    <div class="flex items-center justify-between gap-2">
-      <div>
-        <strong id="g-title" style="font-size:16px;"></strong>
-        <span id="g-sub" style="font-size:13.5px;color:var(--mut);margin-left:10px;"></span>
-      </div>
-      <button class="mini-btn outlined" onclick="toggleGuide()">✕</button>
-    </div>
-    <div id="g-steps" class="guide-grid"></div>
-  </section>
-
-  <!-- PANEL COMUNIDAD Y APORTES ANÓNIMOS (100 % OFFLINE · LOW RISK) -->
-  <section id="community-panel" class="drawer-panel hidden">
-    <div class="flex items-center justify-between gap-2">
-      <div>
-        <strong id="c-title" style="font-size:16px;"></strong>
-        <span id="c-sub" style="font-size:13.5px;color:var(--mut);margin-left:10px;"></span>
-      </div>
-      <button class="mini-btn outlined" onclick="toggleComm()">✕</button>
-    </div>
-    <div class="comm-grid">
-      <!-- Columna izquierda: Aporte anónimo opt-in -->
-      <div class="comm-box">
-        <div style="font-size:14.5px;font-weight:700;" id="c-left-h"></div>
-        <div style="font-size:13px;color:var(--mut);line-height:1.45;" id="c-left-desc"></div>
-        <div>
-          <div style="font-size:12.5px;font-weight:700;color:var(--mut);margin-bottom:5px;" id="c-out-lbl"></div>
-          <div id="c-outcomes" class="flex flex-wrap gap-1"></div>
-        </div>
-        <div>
-          <label for="c-wish" style="display:block;font-size:12.5px;font-weight:700;color:var(--mut);margin-bottom:5px;" id="c-wish-lbl"></label>
-          <input id="c-wish" class="comm-input" type="text" maxlength="200" oninput="onWishInput(this.value)" />
-        </div>
-        <pre id="c-json-preview" class="comm-json mono"></pre>
-        <div class="flex flex-wrap items-center gap-2">
-          <button id="c-btn-copy" class="mini-btn orca-accent" onclick="copiarAporteJson()"></button>
-          <button id="c-btn-dl" class="mini-btn outlined" onclick="descargarAporteJson()"></button>
-          <span id="c-feedback" class="mono" style="font-size:12.5px;color:var(--ok);"></span>
-        </div>
-      </div>
-
-      <!-- Columna derecha: Contacto directo y filosofía -->
-      <div class="comm-box justify-between">
-        <div class="flex flex-col gap-2">
-          <div style="font-size:14.5px;font-weight:700;" id="c-right-h"></div>
-          <div style="font-size:13px;color:var(--mut);line-height:1.45;" id="c-right-desc"></div>
-          <div class="contact-row">
-            <div>
-              <div style="font-size:11.5px;color:var(--mut);font-weight:700;" id="c-ig-lbl"></div>
-              <div class="mono" style="font-size:14.5px;font-weight:700;">@3dreplix</div>
-            </div>
-            <button class="mini-btn outlined" onclick="copiarContacto('@3dreplix', this)" id="c-copy-ig"></button>
-          </div>
-          <div class="contact-row">
-            <div>
-              <div style="font-size:11.5px;color:var(--mut);font-weight:700;" id="c-mail-lbl"></div>
-              <div class="mono" style="font-size:14.5px;font-weight:700;">benjamin@3dreplix.com</div>
-            </div>
-            <button class="mini-btn outlined" onclick="copiarContacto('benjamin@3dreplix.com', this)" id="c-copy-mail"></button>
-          </div>
-          <div class="contact-row">
-            <div>
-              <div style="font-size:11.5px;color:var(--mut);font-weight:700;" id="c-web-lbl"></div>
-              <div class="mono" style="font-size:14.5px;font-weight:700;">3dreplix.com</div>
-            </div>
-            <button class="mini-btn outlined" onclick="copiarContacto('3dreplix.com', this)" id="c-copy-web"></button>
-          </div>
-        </div>
-        <div style="font-size:12.5px;color:var(--mut);padding-top:8px;border-top:1px solid var(--bdr);line-height:1.45;" id="c-privacy"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- CONTENIDO PRINCIPAL BENTO (100 % PANTALLA) -->
-  <main class="bento-main">
-
-    <!-- COLUMNA IZQUIERDA: IMPRESORA + COLORES + ANILLO DE FLUJO + CHEQUEO RÁPIDO + VERNIER -->
-    <section class="bento-card flex flex-col justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <div class="printer-stage js-printer-stage">
-          <div class="printer-stage-aura js-printer-aura"></div>
-          <div class="printer-stage-ring js-printer-ring"></div>
-          <div class="js-printer-media" style="position:relative;z-index:2;width:88%;height:88%;display:flex;align-items:center;justify-content:center;"></div>
-        </div>
-        <div style="min-width:0;flex:1;">
-          <div class="js-impresora" style="font-size:21px;font-weight:800;letter-spacing:-0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
-          <div class="js-subhw" style="font-size:14px;color:var(--mut);margin-top:3px;"></div>
-          <div class="swatch-row js-swatches" style="margin-top:8px;"></div>
-        </div>
-      </div>
-
-      <!-- Selector Calidad / Velocidad + insignia límite perfil -->
-      <div class="flex items-center justify-between gap-2" style="padding-top:8px;border-top:1px solid var(--bdr);">
-        <span class="js-prof-badge mono" style="font-size:13.5px;font-weight:700;padding:5px 12px;border-radius:var(--r-btn);background:var(--pill);border:1px solid var(--bdr);"></span>
-        <div class="seg-group">
-          <button id="btn-gq" class="mini-btn" onclick="setGoal('quality')">Calidad</button>
-          <button id="btn-gs" class="mini-btn active" onclick="setGoal('speed')">Velocidad</button>
-        </div>
-      </div>
-
-      <!-- Anillo central de flujo -->
-      <div class="flex flex-col items-center justify-between" style="flex:1;justify-content:center;padding:4px 0;">
-        <div style="position:relative;width:228px;height:228px;display:flex;align-items:center;justify-content:center;">
-          <svg viewBox="0 0 210 210" width="228" height="228">
-            <defs>
-              <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#30d158"/>
-                <stop offset="55%" stop-color="#0a84ff"/>
-                <stop offset="100%" stop-color="#64d2ff"/>
-              </linearGradient>
-            </defs>
-            <circle cx="105" cy="105" r="84" fill="none" stroke="var(--track)" stroke-width="15"/>
-            <circle id="ring-outer" cx="105" cy="105" r="84" fill="none" stroke="url(#ringGrad)" stroke-width="15" stroke-linecap="round" stroke-dasharray="527.8" stroke-dashoffset="527.8" transform="rotate(-90 105 105)"/>
-            <circle cx="105" cy="105" r="63" fill="none" stroke="var(--track)" stroke-width="11"/>
-            <circle id="ring-inner" cx="105" cy="105" r="63" fill="none" stroke="var(--ok)" stroke-width="11" stroke-linecap="round" stroke-dasharray="395.8" stroke-dashoffset="395.8" transform="rotate(-90 105 105)"/>
-          </svg>
-          <div style="position:absolute;display:flex;flex-direction:column;align-items:center;text-align:center;">
-            <span id="ring-kicker" style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--mut);">Tope sano</span>
-            <span class="mono js-ring-val" style="font-size:46px;font-weight:800;letter-spacing:-0.04em;line-height:1.05;">—</span>
-            <span style="font-size:14px;font-weight:600;color:var(--mut);">mm³/s</span>
-          </div>
-        </div>
-        <div class="flex items-center justify-between w-full mono" style="font-size:13.5px;color:var(--mut);max-width:340px;margin-top:6px;">
-          <span><span id="lbl-q">Calidad</span> <b class="js-q" style="color:var(--ok);">—</b></span>
-          <span><span id="lbl-s">Velocidad</span> <b class="js-s" style="color:var(--acc2);">—</b></span>
-          <span><span id="lbl-f">Falla</span> <b class="js-fail" style="color:var(--err);">—</b></span>
-        </div>
-      </div>
-
-      <!-- Tira rápida de chequeo físico (datos reales del G-code / perfil) -->
-      <div id="quick-chips" class="quick-chips"></div>
-
-      <!-- Control vernier + CTA copiar -->
-      <div class="flex flex-col gap-2">
-        <div class="js-vernier-row flex items-center gap-2" style="font-size:13.5px;padding:8px 12px;border-radius:var(--r-tile);background:var(--pill);border:1px solid var(--bdr);">
-          <span id="lbl-vernier" style="color:var(--mut);font-weight:600;">Vernier</span>
-          <input type="range" class="bento-sl js-sl" min="0.5" max="16.5" step="0.1" oninput="onSlider(this.value)" />
-          <span class="mono js-h" style="font-weight:700;min-width:62px;text-align:right;">—</span>
-        </div>
-        <button id="btn-copy" class="primary-cta" onclick="copyOrca()">
-          <span id="copy-label"></span>
+        <button id="b-options" type="button" class="ui-btn" onclick="toggleOptions(event)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.6 3 .4-1h4l.8 2.8 2 .9 2.6-1.3 2 3.5-2.2 2.1v4l2.2 2.1-2 3.5-2.6-1.3-2 .9L14 22h-4l-.8-2.8-2-.9-2.6 1.3-2-3.5L4.8 14v-4L2.6 7.9l2-3.5 2.6 1.3 2-.9Z"/><circle cx="12" cy="12" r="3.4"/></svg>
+          <span id="lbl-options"></span>
         </button>
       </div>
+    </header>
+
+    <!-- 2. BARRA DE HARDWARE Y CONTEXTO -->
+    <section class="flex spread summary-bar" aria-label="Datos de impresión">
+      <div class="flex machine-cluster">
+        <span class="flex summary-item model-item">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="18" height="19" rx="2"/><path d="M3 7h18M9 7v3l3 3 3-3V7M6.5 17.5h11M9 17.5v-2.4h6v2.4"/></svg>
+          <span id="hw-printer" class="model-txt"></span>
+        </span>
+        <i class="sep"></i>
+        <span id="hw-nozzle" class="summary-item"></span>
+        <i class="sep"></i>
+        <span class="flex summary-item">
+          <span id="hw-swatches" class="swatches"></span>
+          <span id="hw-material" class="mat-txt"></span>
+        </span>
+      </div>
+      <div class="flex duration-cluster">
+        <span id="hw-layers-wrap" class="flex summary-item">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+          <span id="hw-layers"></span>
+        </span>
+        <span id="hw-time-wrap" class="flex summary-item">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.4"/><path d="M12 6.3V12l3.9 2.5"/></svg>
+          <span id="hw-time"></span>
+        </span>
+      </div>
     </section>
 
-    <!-- COLUMNA DERECHA: DIAGNÓSTICO + 4 TARJETAS HARDWARE + GRÁFICA -->
-    <section class="bento-right">
-      <div id="diag-banner" class="diag-banner">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex items-center gap-3" style="min-width:0;">
-            <span id="diag-dot" class="diag-badge">i</span>
-            <div style="min-width:0;">
-              <div class="js-bn-titulo" style="font-size:17px;font-weight:800;"></div>
-              <div class="js-bn-resumen" style="font-size:14px;color:var(--mut);margin-top:2px;"></div>
+    <!-- 3. CUERPO PRINCIPAL: DIAGNÓSTICO + GRÁFICA | REVISIÓN FÍSICA -->
+    <main class="main-split">
+      <section class="diagnosis" aria-labelledby="hero-h1">
+        <div class="diag-head">
+          <div class="status-row">
+            <p id="diag-status" class="flex status"></p>
+            <div id="chart-mode-pills" class="mode-switch hidden">
+              <button id="cm-thermal" type="button" class="mode-pill" onclick="setChartMode('thermal')"></button>
+              <button id="cm-flow" type="button" class="mode-pill" onclick="setChartMode('flow')"></button>
             </div>
           </div>
-          <span class="mono js-capa-tag" style="font-size:13px;color:var(--mut);white-space:nowrap;"></span>
+          <h1 id="hero-h1" class="hero-title"></h1>
+          <p id="hero-finding" class="finding"></p>
+          <p id="hero-advice" class="flex advice"></p>
         </div>
-        <div id="extra-avisos" class="extra-avisos hidden"></div>
-      </div>
 
-      <div id="hw-tiles" class="tiles-grid"></div>
+        <figure id="plot-figure" class="plot-figure" aria-label="Curva de flujo o proceso">
+          <div id="plot-box" class="plot-box"></div>
+        </figure>
 
-      <div class="bento-card chart-card">
-        <div class="flex flex-wrap justify-between items-center gap-2" style="font-size:15.5px;margin-bottom:10px;">
-          <div class="flex items-center gap-2">
-            <span id="chart-title" style="font-weight:700;"></span>
-            <span id="chart-mode-pills" class="seg-group hidden">
-              <button id="cm-thermal" class="mini-btn active" onclick="setChartMode('thermal')"></button>
-              <button id="cm-flow" class="mini-btn" onclick="setChartMode('flow')"></button>
-            </span>
+        <div class="bottom-actions">
+          <div id="vernier-strip" class="vernier-strip hidden">
+            <label for="vernier-sl" id="lbl-vernier" class="vernier-lbl"></label>
+            <input id="vernier-sl" type="range" class="vernier-sl" min="0.5" max="16.5" step="0.1" oninput="onSlider(this.value)" />
+            <span id="vernier-val" class="vernier-val mono">—</span>
+            <span id="vernier-caps" class="vernier-caps mono"></span>
           </div>
-          <span class="mono js-chart-sub" style="font-size:13.5px;color:var(--mut);"></span>
+          <div class="flex actions-row">
+            <button id="btn-nozzle" type="button" class="copy-btn hidden" aria-expanded="false" aria-controls="nozzle-tip" onclick="toggleNozzle()"></button>
+            <div id="nozzle-tip" class="nozzle-tip hidden" role="status"></div>
+            <div id="goal-pills" class="mode-switch hidden" role="group">
+              <button id="btn-gq" type="button" class="mode-pill" onclick="setGoal('quality')"></button>
+              <button id="btn-gs" type="button" class="mode-pill" onclick="setGoal('speed')"></button>
+            </div>
+            <button id="btn-copy" type="button" class="copy-btn" onclick="copyOrca()">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.3" y="8.3" width="13" height="13" rx="2.3"/><path d="M15.7 5V4.9a2.2 2.2 0 0 0-2.2-2.2H4.9a2.2 2.2 0 0 0-2.2 2.2v8.6a2.2 2.2 0 0 0 2.2 2.2H5"/></svg>
+              <span id="copy-label" aria-live="polite"></span>
+            </button>
+            <p id="action-hint" class="hint"></p>
+          </div>
         </div>
-        <div class="chart-wrap">
-          <canvas id="cv-main" style="width:100%;height:100%;display:block;"></canvas>
+      </section>
+
+      <aside class="side-col" aria-label="Revisión física">
+        <section class="side-section">
+          <h2 class="flex side-h2"><span id="lbl-findings"></span> <span id="cnt-findings" class="count-pill">0</span></h2>
+          <ul id="list-findings" class="clean-list"></ul>
+        </section>
+
+        <hr class="side-hr" />
+
+        <section class="side-section">
+          <h2 class="flex side-h2"><span id="lbl-missing"></span> <span id="cnt-missing" class="count-pill">0</span></h2>
+          <ul id="list-missing" class="clean-list unknown"></ul>
+        </section>
+
+        <hr class="side-hr" />
+
+        <dl id="quick-chips" class="phys-dl" aria-label="Parámetros físicos"></dl>
+      </aside>
+    </main>
+
+    <!-- 4. PIE DISCRETO -->
+    <footer class="flex spread app-footer">
+      <button type="button" class="limits-trigger" onclick="toggleLimits(event)">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10.2" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+        <span id="foot-left"></span>
+      </button>
+      <button id="foot-comm" type="button" class="flex foot-brand" onclick="toggleComm()" aria-haspopup="dialog" aria-controls="community-panel">
+        <span>Replix Core</span><i class="foot-dot"></i><b>3DREPLIX®</b>
+        <span class="foot-location"><i class="foot-dot"></i><span id="foot-loc"></span></span>
+        <i class="foot-dot"></i><span id="foot-comm-label"></span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v13H10l-6 4v-4H3zM7 9h10M7 13h6"/></svg>
+      </button>
+    </footer>
+  </div>
+
+  <!-- MENÚ FLOTANTE DE OPCIONES (PERFIL, CSV, COMUNIDAD, GUÍA, TEMA, ESTILO, IDIOMA) -->
+  <div id="options-menu" class="options-menu hidden" onclick="event.stopPropagation()">
+    <ul class="opt-list">
+      <li id="opt-li-prof" class="hidden">
+        <button id="btn-prof-orca" type="button" class="opt-item" onclick="orcaLeerPerfil(); cerrarMenus();">
+          <span id="lbl-opt-prof"></span>
+          <span class="opt-sub">OrcaSlicer</span>
+        </button>
+      </li>
+      <li id="opt-li-csv" class="hidden">
+        <button id="btn-csv-orca" type="button" class="opt-item" onclick="abrirSelectorCsv(); cerrarMenus();">
+          <span id="lbl-opt-csv"></span>
+          <span id="lbl-opt-csv-sub" class="opt-sub"></span>
+        </button>
+      </li>
+      <li>
+        <button id="b-comm" type="button" class="opt-item" onclick="toggleComm()">
+          <span id="lbl-opt-comm"></span>
+          <span class="opt-sub">Offline</span>
+        </button>
+      </li>
+      <li>
+        <button id="b-guide" type="button" class="opt-item" onclick="toggleGuide()">
+          <span id="lbl-opt-guide"></span>
+          <span class="opt-sub">3 pasos</span>
+        </button>
+      </li>
+    </ul>
+    <hr class="side-hr" style="margin-block:8px;" />
+    <div class="opt-row">
+      <span id="lbl-opt-mode"></span>
+      <div class="opt-seg">
+        <button id="b-dark" type="button" class="opt-pill" onclick="setModo('dark')"></button>
+        <button id="b-light" type="button" class="opt-pill" onclick="setModo('light')"></button>
+      </div>
+    </div>
+    <div class="opt-row">
+      <span id="lbl-opt-style"></span>
+      <div class="opt-seg">
+        <button id="b-macos27" type="button" class="opt-pill" onclick="setEstilo('macos27')">Replix</button>
+        <button id="b-win11" type="button" class="opt-pill" onclick="setEstilo('win11')">Win 11</button>
+        <button id="b-orca" type="button" class="opt-pill" onclick="setEstilo('orca')">Orca</button>
+      </div>
+    </div>
+    <div class="opt-row">
+      <span id="lbl-opt-lang"></span>
+      <div class="opt-seg">
+        <button id="b-lang-es" type="button" class="opt-pill" onclick="setLang('es')">ES</button>
+        <button id="b-lang-en" type="button" class="opt-pill" onclick="setLang('en')">EN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TIP SUTIL (ACTIVAR SLICING PIPELINE 1 VEZ SIN POPUPS) -->
+  <div id="pipe-tip" class="pipe-tip hidden">
+    <span id="pipe-tip-txt"></span>
+    <button type="button" class="ui-btn" style="height:28px;padding-inline:10px;" onclick="cerrarPipeTip()">✕</button>
+  </div>
+
+  <!-- POPOVER DE EVIDENCIA Y LÍMITES -->
+  <div id="limits-popover" class="limits-popover hidden" onclick="event.stopPropagation()">
+    <div class="flex spread" style="margin-bottom:8px;">
+      <strong id="lbl-limits-title" style="color:var(--ink);"></strong>
+      <button type="button" class="ui-btn" style="height:26px;padding-inline:8px;" onclick="cerrarMenus()">✕</button>
+    </div>
+    <div id="limits-content"></div>
+  </div>
+
+  <!-- MODAL GUÍA -->
+  <div id="guide-panel" class="drawer-backdrop hidden" onclick="toggleGuide()">
+    <section class="drawer-panel" onclick="event.stopPropagation()">
+      <div class="flex spread" style="gap:10px;">
+        <div>
+          <strong id="g-title" style="font-size:16.5px;"></strong>
+          <div id="g-sub" style="font-size:13px;color:var(--muted);margin-top:2px;"></div>
+        </div>
+        <button type="button" class="ui-btn" onclick="toggleGuide()">✕</button>
+      </div>
+      <div id="g-steps" class="guide-grid"></div>
+    </section>
+  </div>
+
+  <!-- MODAL COMUNIDAD (100 % OFFLINE · LOW RISK) -->
+  <div id="community-panel" class="drawer-backdrop hidden" onclick="toggleComm()">
+    <section class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="c-title" onclick="event.stopPropagation()">
+      <div class="flex spread" style="gap:10px;">
+        <div>
+          <strong id="c-title" style="font-size:16.5px;"></strong>
+          <div id="c-sub" style="font-size:13px;color:var(--muted);margin-top:2px;"></div>
+        </div>
+        <button id="close-comm" type="button" class="ui-btn" onclick="toggleComm()">✕</button>
+      </div>
+      <div class="comm-grid">
+        <div class="comm-box">
+          <div style="font-size:14px;font-weight:700;" id="c-left-h"></div>
+          <div style="font-size:12.5px;color:var(--muted);line-height:1.45;" id="c-left-desc"></div>
+          <div>
+            <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:5px;" id="c-out-lbl"></div>
+            <div id="c-outcomes" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+          </div>
+          <div>
+            <label for="c-wish" style="display:block;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:5px;" id="c-wish-lbl"></label>
+            <input id="c-wish" class="comm-input" type="text" maxlength="200" oninput="onWishInput(this.value)" />
+          </div>
+          <pre id="c-json-preview" class="comm-json mono"></pre>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <button id="c-btn-copy" type="button" class="copy-btn" style="height:34px;font-size:13px;" onclick="copiarAporteJson()"></button>
+            <button id="c-btn-dl" type="button" class="ui-btn" onclick="descargarAporteJson()"></button>
+            <span id="c-feedback" class="mono" style="font-size:12px;color:var(--safe);"></span>
+          </div>
+        </div>
+
+        <div class="comm-box" style="justify-content:space-between;">
+          <div style="display:flex;flex-direction:column;gap:9px;">
+            <div style="font-size:14px;font-weight:700;" id="c-right-h"></div>
+            <div style="font-size:12.5px;color:var(--muted);line-height:1.45;" id="c-right-desc"></div>
+            <div class="contact-row">
+              <div>
+                <div style="font-size:12px;color:var(--muted);font-weight:700;" id="c-ig-lbl"></div>
+                <div class="mono" style="font-size:14px;font-weight:700;">@3dreplix</div>
+              </div>
+              <button class="ui-btn" style="height:30px;" onclick="copiarContacto('@3dreplix', this)" id="c-copy-ig"></button>
+            </div>
+            <div class="contact-row">
+              <div>
+                <div style="font-size:12px;color:var(--muted);font-weight:700;" id="c-mail-lbl"></div>
+                <div class="mono" style="font-size:14px;font-weight:700;">benjamin@3dreplix.com</div>
+              </div>
+              <button class="ui-btn" style="height:30px;" onclick="copiarContacto('benjamin@3dreplix.com', this)" id="c-copy-mail"></button>
+            </div>
+            <div class="contact-row">
+              <div>
+                <div style="font-size:12px;color:var(--muted);font-weight:700;" id="c-web-lbl"></div>
+                <div class="mono" style="font-size:14px;font-weight:700;">3dreplix.com</div>
+              </div>
+              <button class="ui-btn" style="height:30px;" onclick="copiarContacto('3dreplix.com', this)" id="c-copy-web"></button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);padding-top:8px;border-top:1px solid var(--rule);line-height:1.45;" id="c-privacy"></div>
         </div>
       </div>
     </section>
-  </main>
-
-  <!-- PIE PLEGABLE DE EVIDENCIA, LÍMITES Y ORIGEN MEXICANO -->
-  <footer class="limits-box">
-    <details>
-      <summary class="footer-bar">
-        <span><span id="lbl-limits-sum"></span> <span style="opacity:0.7;margin-left:4px;">+</span></span>
-        <span id="lbl-brand-origin" class="footer-origin"></span>
-      </summary>
-      <div id="limits-content" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--bdr);line-height:1.55;"></div>
-    </details>
-  </footer>
-
+  </div>
 </div>
 
 <!-- HOJA DE IMPRESIÓN / MINI FICHA PDF (1 HOJA CARTA · ESTILO pdf_estilo.py) -->
@@ -863,27 +996,23 @@ details summary::-webkit-details-marker { display: none; }
 <script>
 let DATOS = __DATOS_JSON__;
 
-const NOMBRES_BOQUILLA_ES = {
-  "acero_endurecido": "Acero endurecido",
-  "laton": "Latón",
-  "acero_inoxidable": "Acero inoxidable",
-  "carburo_tungsteno": "Carburo de tungsteno",
-  "alto_flujo": "Alto flujo",
-  "hardened_steel": "Acero endurecido",
-  "brass": "Latón",
-  "no declarada": "No declarada"
+const SVG_IC = {
+  warn: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4.2a1.95 1.95 0 0 1 3.4 0l8.2 14.1a1.95 1.95 0 0 1-1.7 2.9H3.8a1.95 1.95 0 0 1-1.7-2.9zM12 9v4.8M12 17h.01"/></svg>',
+  ok: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M8.5 12.2 11 14.7 15.8 9.6"/></svg>',
+  info: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 16v-4.5M12 8h.01"/></svg>',
+  advice: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v8a2 2 0 0 0 2 2h14m-5-5 5 5-5 5"/></svg>',
+  thermo: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 13.2V5a3 3 0 0 1 6 0v8.2a5 5 0 1 1-6 0Z"/><path d="M12 10v7"/><circle cx="12" cy="17" r="1" fill="currentColor"/></svg>',
+  fan: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.25"/><path transform="rotate(0 12 12)" d="M10.1 10.7C6.8 6.1 9 2.3 13.4 2.3c3.1 0 4 1.7 2.4 3.6-1.5 1.8-2.2 2.6-2.1 4.6"/><path transform="rotate(120 12 12)" d="M10.1 10.7C6.8 6.1 9 2.3 13.4 2.3c3.1 0 4 1.7 2.4 3.6-1.5 1.8-2.2 2.6-2.1 4.6"/><path transform="rotate(240 12 12)" d="M10.1 10.7C6.8 6.1 9 2.3 13.4 2.3c3.1 0 4 1.7 2.4 3.6-1.5 1.8-2.2 2.6-2.1 4.6"/></svg>',
+  gauge: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19a9.5 9.5 0 1 1 16 0ZM12 14l5-6M5.5 11l1.3.5M9 6.8l.6 1.2"/><circle cx="12" cy="14" r="1" fill="currentColor"/></svg>',
+  nozzle: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v5l-4 7v4l-2 2-2-2v-4L6 8V3z"/><line x1="6" y1="8" x2="18" y2="8"/></svg>',
+  flow: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>',
+  clock: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 6.5V12l3.8 2.4"/></svg>',
+  missing: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.35" stroke-dasharray="2.8 3.075"/><path d="M9.5 12h5"/></svg>',
+  folder: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 18V6a2 2 0 0 1 2-2h5l2.5 3h6a2 2 0 0 1 2 2v1M2.5 18l2.6-7a1.5 1.5 0 0 1 1.4-1h14.2a1.2 1.2 0 0 1 1.1 1.6l-2.5 6.9a2 2 0 0 1-1.9 1.3H4.2A1.7 1.7 0 0 1 2.5 18Z"/></svg>',
+  zap: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'
 };
-const NOMBRES_BOQUILLA_EN = {
-  "acero_endurecido": "Hardened steel",
-  "laton": "Brass",
-  "acero_inoxidable": "Stainless steel",
-  "carburo_tungsteno": "Tungsten carbide",
-  "alto_flujo": "High flow",
-  "hardened_steel": "Hardened steel",
-  "brass": "Brass",
-  "no declarada": "Not set"
-};
-const SVG_IMPRESORA_RESPALDO = `<svg viewBox="0 0 120 120" width="82%" height="82%" fill="none">
+
+const SVG_IMPRESORA_RESPALDO = `<svg viewBox="0 0 120 120" width="76%" height="76%" fill="none" style="color:var(--muted);">
   <rect x="20" y="16" width="80" height="86" rx="10" stroke="currentColor" stroke-width="4" opacity="0.82"/>
   <rect x="30" y="26" width="60" height="54" rx="5" fill="currentColor" opacity="0.09" stroke="currentColor" stroke-width="2"/>
   <line x1="30" y1="42" x2="90" y2="42" stroke="currentColor" stroke-width="3" opacity="0.65"/>
@@ -892,6 +1021,7 @@ const SVG_IMPRESORA_RESPALDO = `<svg viewBox="0 0 120 120" width="82%" height="8
   <line x1="36" y1="70" x2="84" y2="70" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" opacity="0.75"/>
   <rect x="38" y="88" width="44" height="6" rx="3" fill="currentColor" opacity="0.5"/>
 </svg>`;
+
 const SVG_LOGO_R_PDF = `<svg viewBox="0 0 100 100" width="34" height="34" fill="none">
   <path d="M4,12 Q4,4 12,4 H42 V16 H17 V27 H4 Z" fill="#14171C"/>
   <rect x="19" y="18" width="10" height="9" fill="#1E5BC6"/>
@@ -908,123 +1038,145 @@ const SVG_LOGO_R_PDF = `<svg viewBox="0 0 100 100" width="34" height="34" fill="
   <path d="M71.5,79.5 L76.8,84.8 L87.2,73.5" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+const NOMBRES_BOQUILLA_ES = {
+  "acero_endurecido": "Acero endurecido", "hardened_steel": "Acero endurecido",
+  "laton": "Latón", "brass": "Latón",
+  "acero_inoxidable": "Acero inoxidable", "stainless_steel": "Acero inoxidable",
+  "carburo_tungsteno": "Carburo de tungsteno", "alto_flujo": "Alto flujo",
+  "no declarada": "Sin material", "sin material": "Sin material", "declarada": "Sin material"
+};
+const NOMBRES_BOQUILLA_EN = {
+  "acero_endurecido": "Hardened steel", "hardened_steel": "Hardened steel",
+  "laton": "Brass", "brass": "Brass",
+  "acero_inoxidable": "Stainless steel", "stainless_steel": "Stainless steel",
+  "carburo_tungsteno": "Tungsten carbide", "alto_flujo": "High flow",
+  "no declarada": "Material unset", "sin material": "Material unset", "declarada": "Material unset"
+};
+
 const I18N = {
   es: {
-    profBtn: "⚙ Perfil",
-    profTip: "Leer los ajustes actuales de OrcaSlicer (0 permisos)",
-    gcodeBtn: "📄 G-code",
-    gcodeTip: "Analizar un .gcode local en memoria (0 permisos)",
-    csvBtn: "📈 CSV",
-    csvTip: "Adjuntar telemetría real .csv/.csv.gz (G-code vs. impresión real)",
-    pdfBtn: "🖨 PDF",
-    pdfTip: "Imprimir o guardar Mini Ficha de Pre-vuelo (1 hoja Carta)",
-    commBtn: "💬 Comunidad",
-    commTip: "Aportar dato anónimo (opt-in) o proponer qué medir",
-    guideBtn: "? Guía",
-    guideTip: "Cómo usar Replix Check (qué haces tú y qué hace Replix)",
-    styleTip: "Estilo visual",
-    modeTip: "Modo oscuro o claro",
+    openGcode: "Abrir G-code",
+    optionsBtn: "Opciones",
+    optProf: "Leer perfil vivo",
+    optCsv: "Adjuntar CSV real",
+    optCsvSub: "Opcional",
+    optComm: "Comunidad 3DREPLIX®",
+    optGuide: "Guía rápida",
+    optMode: "Tema",
+    optStyle: "Estilo",
+    optLang: "Idioma",
+    darkLbl: "Oscuro",
+    lightLbl: "Claro",
+    nozzleLbl: "Boquilla",
+    layersWord: "capas",
+    withExtrusion: "con extrusión",
+    noLayersYet: "Sin G-code aún",
+    statusFix: "Corrige antes de imprimir",
+    statusCheck: "Revisar antes de imprimir",
+    statusOk: "Listo para imprimir",
+    statusProfile: "Perfil activo · Aún sin G-code",
+    statusProfileRisk: "Perfil activo · Corrige antes de laminar",
+    statusMaxFlow: "Calibración · Flujo máximo",
+    statusLayer2: "G-code vs. Impresión real",
+    heroFlowHigh: "Flujo volumétrico alto",
+    heroFlowNear: "Flujo cerca del límite",
+    heroOkTitle: "Pre-vuelo sin riesgos físicos",
+    heroProfileOk: "Perfil activo sin conflictos",
+    findingFlowTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, con un límite de <strong>{lim} mm³/s</strong>.",
+    findingLayerSingle: "la <strong>capa {a}</strong>",
+    findingLayerRange: "las <strong>capas {a}–{b}</strong>",
+    adviceFlow: "<b>Reduce la velocidad</b> en esas capas o verifica el límite con Max Flowrate.",
+    adviceFlowOk: "<b>Margen seguro:</b> tu slice corre debajo del límite configurado del perfil.",
+    adviceProfileOk: "<b>Siguiente paso:</b> lamina una pieza en OrcaSlicer o abre un .gcode para graficar el flujo por capa.",
+    limitLabel: "Límite perfil",
+    cleanCeiling: "Tope sano",
+    goalBase: "del tope sano",
+    measureFirst: "Marca la altura de la primera falla para calcular el tope sano.",
+    noCleanStep: "Falló el primer escalón. Repite la prueba con un flujo inicial menor.",
+    nozzleHelp: "Ver cómo cambiar boquilla",
+    nozzleInstall: "Instala físicamente una boquilla de acero endurecido antes de imprimir. Después, en OrcaSlicer selecciona",
+    nozzlePath: "Impresora → Extrusor → Tipo de boquilla → Acero endurecido",
+    nozzleAdvice: "Cambia la boquilla y actualiza el perfil de OrcaSlicer antes de imprimir.",
+    footCommunity: "Comunidad",
+    layerAxis: "Capa",
+    targetLbl: "Objetivo",
     quality: "Calidad",
     speed: "Velocidad",
     fail: "Falla",
-    vernier: "Vernier",
-    copyPre: "Copiar",
-    copyPost: "mm³/s a OrcaSlicer",
+    vernier: "Altura de falla (Vernier)",
+    copyLimitPre: "Copiar límite de",
+    copyCapPre: "Copiar",
+    copyUnit: "mm³/s",
     copyNone: "Copiar ajustes a OrcaSlicer",
     copied: "¡Copiado al portapapeles!",
-    copyErr: "No se pudo copiar (bloqueado)",
-    ringSafe: "Tope sano",
-    ringSlice: "Flujo slice (P98)",
-    ringProfile: "Límite perfil",
-    ringPreflight: "Pre-vuelo",
-    profOver: "Sobrado",
-    profEdge: "Al límite",
-    profExceed: "Excedido",
-    profPrefix: "Límite perfil",
-    noFlow: "Sin límite de flujo",
-    capa2: "G-code vs. Impresión real",
-    capa1: "Pre-vuelo · Sólo G-code",
-    compHeater: "Calentador",
-    compNozzle: "Boquilla",
-    compRhythm: "Ritmo / Ejes",
-    compEnv: "Perfil / Entorno",
-    planGcodeTag: "Plan G-code",
-    planHeaterDet: "Objetivo en G-code · adjunta CSV para medir estabilidad real",
-    planRhythmDet: "Plan del G-code · adjunta CSV para comparar tiempo real",
-    chartThermal: "G-code vs. Impresión real (temperatura por capa)",
-    chartFlowPlan: "Flujo volumétrico del slice por capa (G-code)",
-    chartFlowTest: "Escalones de flujo máximo (OrcaSlicer)",
-    chartLive: "Curva de flujo y telemetría",
+    copyErr: "Copia bloqueada por navegador",
+    hintPaste: "Pégalo en OrcaSlicer y vuelve a laminar.",
+    hintVernier: "Desliza hasta la altura donde empezó el defecto en la pieza.",
+    emptyTitle: "Perfil detectado · Aún no hay G-code",
+    emptyDesc: "Lamina tu pieza en OrcaSlicer para graficar el flujo volumétrico capa por capa y verificar si rebasa tu límite configurado.",
+    emptyBtnAuto: "Activar automático al laminar (1 vez)",
+    findingsH: "Otros hallazgos",
+    findingsEmpty: "Sin otros hallazgos físicos",
+    findingsAllOk: "Sin alertas en el perfil ni en el G-code.",
+    missingH: "Sin declarar",
+    missingEmpty: "Todos los datos clave están declarados.",
+    missingNozzleTitle: "Material de boquilla",
+    missingNozzleDet: "Necesario para validar desgaste con fibra CF/GF o Glow.",
+    missingNozzleDetGen: "Decláralo en OrcaSlicer para validar compatibilidad de material.",
+    missingChamberTitle: "Temperatura de cámara para",
+    physRetract: "Retracción",
+    physLayer: "Altura de capa",
+    physBed: "Cama",
+    physPa: "PA",
+    physFan: "Ventilador",
+    chipOff: "Apagado",
     chartTabThermal: "Térmica (CSV)",
-    chartTabFlow: "Flujo slice",
-    chartSubNoCsv: "Activa Slicing pipeline o abre 📄 G-code para ver flujo por capa",
-    chartEmpty: "Lamina con Slicing pipeline activo o abre un archivo 📄 G-code arriba (0 permisos)",
-    chartObj: "Objetivo",
-    chartLimit: "Límite perfil",
-    chartPeak: "Pico",
-    chartLayers: "capas",
-    chartSteps: "escalones",
-    chartLayerPrefix: "Capa ",
-    limitsSum: "Evidencia, reglas aplicadas y límites (sólo lectura · cero datos inventados)",
-    brandOrigin: "3DREPLIX® · Marca registrada en México · Replix Core · Cuautitlán Izcalli, Edo. de Méx., México",
+    chartTabFlow: "Flujo / Escalones",
+    footReadOnly: "Sólo lectura",
+    footParams: "parámetros leídos",
+    footZeroFake: "Cero datos inventados",
+    footLoc: "México",
+    limitsTitle: "Evidencia, reglas aplicadas y límites (sólo lectura)",
     rulesLbl: "Reglas",
     sessionLbl: "Sesión",
     noCsv: "Sin CSV",
-    colorOne: "color",
-    colorMany: "colores",
-    noColor: "Sin color",
-    readingProf: "Leyendo perfil vivo de OrcaSlicer...",
+    readingProf: "Leyendo perfil vivo...",
     ready: "Listo",
-    chipPa: "PA",
-    chipFan: "Ventilador",
-    chipRet: "Retracción",
-    chipLayer: "Capa",
-    chipBed: "Cama",
-    chipParams: "Parámetros",
-    chipOff: "Apagado",
     pipeTipHtml: "Automático sin popups (1 sola vez): activa <code>Process (Avanzado) → Others → Slicing pipeline → Replix Check</code> y cada <b>Slice plate</b> aparecerá solo aquí.",
-    guideTitle: "Cómo se usa Replix Check — G-code vs. Impresión real",
-    guideSub: "Sólo lectura · 0 permisos extra · nunca toca tu G-code ni tu impresora",
+    guideTitle: "Cómo usar Replix Check — 3 pasos simples",
+    guideSub: "Sólo lectura · 0 permisos extra · nunca modifica tu G-code ni tu impresora",
     guideSteps: [
-      {
-        n: "1", tag: "1 sola vez · 0 popups", title: "Pre-vuelo automático al laminar",
-        you: "Tú haces: activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (o usa 📄 G-code).",
-        app: "Replix hace: revisa boquilla, material real usado, PA, ventilador, salto térmico y grafica el flujo por capa contra tu límite."
-      },
-      {
-        n: "2", tag: "Calibración", title: "Prueba de Flujo Máximo",
-        you: "Tú haces: laminas Calibration → Max Flowrate y mueves el Vernier a la altura donde falló.",
-        app: "Replix hace: calcula tu tope físico real y entrega techos de Calidad (70 %) y Velocidad (86 %) listos para copiar."
-      },
-      {
-        n: "3", tag: "Opcional · CSV / PDF", title: "G-code vs. Impresión real",
-        you: "Tú haces: adjuntas tu CSV real con 📈 CSV o guardas tu Mini Ficha con 🖨 PDF.",
-        app: "Replix hace: compara lo pedido en G-code contra temperatura y tiempo reales para aislar calentador, boquilla o ejes."
-      }
+      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo automático al laminar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (o usa Abrir G-code).", app: "Revisa boquilla, material realmente extruido, PA, ventilador, salto térmico y grafica el flujo por capa contra tu límite." },
+      { n: "2", tag: "Calibración", title: "Prueba de Flujo Máximo", you: "Lamina Calibration → Max Flowrate y desliza el Vernier a la altura donde inició la falla.", app: "Calcula tu tope físico real y entrega techos de Calidad (70 %) y Velocidad (86 %) listos para copiar." },
+      { n: "3", tag: "Opcional · CSV / PDF", title: "G-code vs. Impresión real", you: "Desde Opciones adjunta tu CSV real (opcional) o descarga tu Mini Ficha Carta con PDF.", app: "Separa si tu cuello real fue caída del calentador, límite de fusión de boquilla o aceleración/ejes." }
     ],
-    commTitle: "Comunidad 3DREPLIX® — Aporta datos reales y pide nuevas métricas",
-    commSub: "100 % offline · sin red · Cuautitlán Izcalli, México",
+    commTitle: "Comunidad 3DREPLIX® — Datos reales y sugerencias",
+    commSub: "100 % offline · sin internet · Cuautitlán Izcalli, México",
     commLeftH: "1. Paquete anónimo de esta lectura (opt-in)",
-    commLeftDesc: "Cero nombres de archivo, cero STL, cero IPs ni claves. Sólo física medida (`impresora × boquilla × material × parámetros × resultado`) para construir reglas más precisas entre la comunidad.",
+    commLeftDesc: "Cero nombres de archivo, cero STL, cero IPs ni claves. Sólo física medida para afinar las reglas deterministas.",
     commOutLbl: "¿Cómo salió esta impresión?",
-    commOutcomes: [
-      ["ok", "Salió bien ✓"],
-      ["underextrusion", "Subextrusión"],
-      ["warping", "Warping / despegue"],
-      ["thermal_drop", "Caída térmica"],
-      ["other", "Otro / sólo pre-vuelo"]
-    ],
+    commOutcomes: [["ok","Salió bien ✓"],["underextrusion","Subextrusión"],["warping","Warping / despegue"],["thermal_drop","Caída térmica"],["other","Otro / sólo pre-vuelo"]],
     commWishLbl: "¿Qué parámetro o falla te gustaría que Replix Check mida?",
     commWishPh: "Ej.: tiempo mínimo por capa, VFA, retracción en PETG, puentes...",
-    commCopyBtn: "📋 Copiar JSON anónimo",
-    commDlBtn: "💾 Descargar .json",
+    commCopyBtn: "Copiar JSON anónimo",
+    commDlBtn: "Descargar .json",
     commRightH: "2. Habla directo con el creador",
-    commRightDesc: "Replix Check no usa IA que adivina: se construye con pruebas físicas y comentarios reales de talleres y makers. Mándanos tu JSON o cuéntanos qué te duele al imprimir:",
+    commRightDesc: "Replix Check no usa IA que adivina: se construye con pruebas físicas y comentarios reales de talleres y makers.",
     commIgLbl: "Instagram (DM rápido / fotos)",
     commMailLbl: "Correo (enviar JSON o feedback)",
     commWebLbl: "Replix Core & Pasaporte Digital",
     commCopyShort: "Copiar",
-    commPrivacy: "Privacidad garantizada: este plugin no tiene acceso a internet (`Low risk`). Nada sale de tu PC a menos que tú lo copies o envíes manualmente.",
+    commPrivacy: "Privacidad garantizada: este plugin no tiene acceso a internet (Low risk). Nada sale de tu PC salvo que tú lo envíes manualmente.",
+    compHeater: "Calentador",
+    compNozzle: "Boquilla",
+    compRhythm: "Ritmo / Ejes",
+    compEnv: "Perfil / Entorno",
+    chartObj: "Objetivo",
+    chartLimit: "Límite perfil",
+    chartPeak: "Pico",
+    chartLayers: "capas",
+    chartLayerPrefix: "Capa ",
+    chartEmpty: "Abre un archivo G-code para ver la curva de flujo por capa.",
     pdfDocTitle: "REPLIX CHECK · MINI FICHA DE PRE-VUELO",
     pdfDocSub: "Análisis determinista de G-code (sólo lectura · cero datos inventados)",
     pdfKpiFlow: "FLUJO / TOPE",
@@ -1043,121 +1195,128 @@ const I18N = {
     pdfFootCoreB: "Telemetría en vivo capa por capa + trazabilidad de rollo + Pasaporte Digital firmado ECDSA P-256 y RFC 3161 · Cuautitlán Izcalli, México · 3dreplix.com · @3dreplix"
   },
   en: {
-    profBtn: "⚙ Profile",
-    profTip: "Read live OrcaSlicer sidebar settings (0 permission popups)",
-    gcodeBtn: "📄 G-code",
-    gcodeTip: "Inspect a local .gcode file in memory (0 permission popups)",
-    csvBtn: "📈 CSV",
-    csvTip: "Attach real print telemetry .csv/.csv.gz (G-code vs. live print)",
-    pdfBtn: "🖨 PDF",
-    pdfTip: "Print or save 1-page Letter Pre-flight Sheet",
-    commBtn: "💬 Community",
-    commTip: "Contribute anonymous metrics (opt-in) or suggest checks",
-    guideBtn: "? Guide",
-    guideTip: "How Replix Check works (what you do vs. what Replix does)",
-    styleTip: "Visual style",
-    modeTip: "Dark or Light mode",
+    openGcode: "Open G-code",
+    optionsBtn: "Options",
+    optProf: "Read live profile",
+    optCsv: "Attach print CSV",
+    optCsvSub: "Optional",
+    optComm: "3DREPLIX® Community",
+    optGuide: "Quick guide",
+    optMode: "Theme",
+    optStyle: "Style",
+    optLang: "Language",
+    darkLbl: "Dark",
+    lightLbl: "Light",
+    nozzleLbl: "Nozzle",
+    layersWord: "layers",
+    withExtrusion: "with extrusion",
+    noLayersYet: "No G-code yet",
+    statusFix: "Fix before printing",
+    statusCheck: "Review before printing",
+    statusOk: "Ready to print",
+    statusProfile: "Active profile · No G-code yet",
+    statusProfileRisk: "Active profile · Fix before slicing",
+    statusMaxFlow: "Calibration · Max Flowrate",
+    statusLayer2: "G-code vs. Real print",
+    heroFlowHigh: "High volumetric flow",
+    heroFlowNear: "Flow near profile limit",
+    heroOkTitle: "Pre-flight passed with no risks",
+    heroProfileOk: "Active profile looks clean",
+    findingFlowTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, against a <strong>{lim} mm³/s</strong> limit.",
+    findingLayerSingle: "<strong>layer {a}</strong>",
+    findingLayerRange: "<strong>layers {a}–{b}</strong>",
+    adviceFlow: "<b>Lower print speed</b> on those layers or verify your real ceiling with Max Flowrate.",
+    adviceFlowOk: "<b>Safe margin:</b> your sliced flow stays below your profile ceiling.",
+    adviceProfileOk: "<b>Next step:</b> slice a part in OrcaSlicer or open a .gcode to plot layer-by-layer volumetric flow.",
+    limitLabel: "Profile limit",
+    cleanCeiling: "Clean ceiling",
+    goalBase: "of the clean ceiling",
+    measureFirst: "Set the first failure height to calculate the clean ceiling.",
+    noCleanStep: "The first step failed. Repeat the test with a lower starting flow.",
+    nozzleHelp: "How to fix nozzle",
+    nozzleInstall: "Physically install a hardened steel nozzle before printing. Then in OrcaSlicer select",
+    nozzlePath: "Printer → Extruder → Nozzle type → Hardened steel",
+    nozzleAdvice: "Change the nozzle and update the OrcaSlicer profile before printing.",
+    footCommunity: "Community",
+    layerAxis: "Layer",
+    targetLbl: "Target",
     quality: "Quality",
     speed: "Speed",
-    fail: "Failure",
-    vernier: "Caliper",
-    copyPre: "Copy",
-    copyPost: "mm³/s to OrcaSlicer",
+    fail: "Fail",
+    vernier: "Failure height (Caliper)",
+    copyLimitPre: "Copy",
+    copyCapPre: "Copy",
+    copyUnit: "mm³/s limit",
     copyNone: "Copy settings to OrcaSlicer",
     copied: "Copied to clipboard!",
     copyErr: "Copy blocked by browser",
-    ringSafe: "Safe ceiling",
-    ringSlice: "Sliced flow (P98)",
-    ringProfile: "Profile limit",
-    ringPreflight: "Pre-flight",
-    profOver: "Comfortable",
-    profEdge: "Near limit",
-    profExceed: "Exceeded",
-    profPrefix: "Profile limit",
-    noFlow: "No flow limit",
-    capa2: "G-code vs. Real print",
-    capa1: "Pre-flight · G-code only",
+    hintPaste: "Paste into OrcaSlicer and re-slice.",
+    hintVernier: "Slide to the height where under-extrusion started on your test print.",
+    emptyTitle: "Active profile detected · No G-code yet",
+    emptyDesc: "Slice your part in OrcaSlicer to plot real volumetric flow per layer and catch spikes above your profile limit.",
+    emptyBtnAuto: "Enable auto-run on Slice (one-time)",
+    findingsH: "Other findings",
+    findingsEmpty: "No other physical findings",
+    findingsAllOk: "No profile or G-code warnings detected.",
+    missingH: "Not set",
+    missingEmpty: "All key profile inputs are declared.",
+    missingNozzleTitle: "Nozzle material",
+    missingNozzleDet: "Needed to validate abrasive wear with CF/GF or Glow.",
+    missingNozzleDetGen: "Set it in OrcaSlicer to check polymer compatibility.",
+    missingChamberTitle: "Chamber temperature for",
+    physRetract: "Retraction",
+    physLayer: "Layer height",
+    physBed: "Bed",
+    physPa: "PA",
+    physFan: "Part fan",
+    chipOff: "Off",
+    chartTabThermal: "Thermal (CSV)",
+    chartTabFlow: "Flow / Steps",
+    footReadOnly: "Read-only",
+    footParams: "parameters read",
+    footZeroFake: "Zero fabricated data",
+    footLoc: "Mexico",
+    limitsTitle: "Evidence, applied rules & limits (read-only)",
+    rulesLbl: "Rules",
+    sessionLbl: "Session",
+    noCsv: "No CSV",
+    readingProf: "Reading live profile...",
+    ready: "Ready",
+    pipeTipHtml: "Auto-run with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code> and every <b>Slice plate</b> updates here automatically.",
+    guideTitle: "How to use Replix Check — 3 simple steps",
+    guideSub: "Read-only · 0 extra permissions · never modifies your G-code or printer",
+    guideSteps: [
+      { n: "1", tag: "One-time · 0 popups", title: "Auto pre-flight on Slice", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (or click Open G-code).", app: "Checks nozzle compatibility, active filament slots, PA, fan, thermal jump, and plots layer flow vs. limit." },
+      { n: "2", tag: "Calibration", title: "Max Flowrate Test", you: "Slice Calibration → Max Flowrate and drag the Caliper slider to the failure height.", app: "Computes your real physical melt ceiling and gives Quality (70%) and Speed (86%) caps ready to copy." },
+      { n: "3", tag: "Optional · CSV / PDF", title: "G-code vs. Real print", you: "Open Options to attach a real telemetry CSV (optional) or save a 1-page Letter sheet via PDF.", app: "Separates heater drops, hotend melt-zone limits, and motion/acceleration bottlenecks." }
+    ],
+    commTitle: "3DREPLIX® Community — Real data & metric requests",
+    commSub: "100% offline · zero network · Cuautitlán Izcalli, Mexico",
+    commLeftH: "1. Anonymous physics snapshot (opt-in)",
+    commLeftDesc: "Zero filenames, zero STLs, zero IPs or secrets. Only measured physics to sharpen deterministic rules.",
+    commOutLbl: "How did this print turn out?",
+    commOutcomes: [["ok","Printed well ✓"],["underextrusion","Under-extrusion"],["warping","Warping / lift"],["thermal_drop","Thermal drop"],["other","Other / pre-flight only"]],
+    commWishLbl: "What parameter or failure should Replix Check measure next?",
+    commWishPh: "e.g., min layer time, VFA speed bands, PETG stringing, overhangs...",
+    commCopyBtn: "Copy anonymous JSON",
+    commDlBtn: "Download .json",
+    commRightH: "2. Talk directly with the founder",
+    commRightDesc: "Replix Check is not a guessing chatbot: it is built from real physical tests and workshop feedback.",
+    commIgLbl: "Instagram (quick DM / photos)",
+    commMailLbl: "Email (send JSON or feedback)",
+    commWebLbl: "Replix Core & Digital Passport",
+    commCopyShort: "Copy",
+    commPrivacy: "Privacy guaranteed: zero internet access (Low risk). Nothing leaves your PC unless you manually share it.",
     compHeater: "Heater",
     compNozzle: "Nozzle",
     compRhythm: "Rhythm / Motion",
     compEnv: "Profile / Env",
-    planGcodeTag: "G-code plan",
-    planHeaterDet: "Planned G-code target · attach CSV to measure real stability",
-    planRhythmDet: "Planned G-code run · attach CSV to compare actual print time",
-    chartThermal: "G-code vs. Real print (nozzle temperature by layer)",
-    chartFlowPlan: "Sliced volumetric flow by layer (G-code)",
-    chartFlowTest: "Max volumetric flow steps (OrcaSlicer)",
-    chartLive: "Flow curve & telemetry",
-    chartTabThermal: "Thermal (CSV)",
-    chartTabFlow: "Slice flow",
-    chartSubNoCsv: "Enable Slicing pipeline or open 📄 G-code for layer flow curve",
-    chartEmpty: "Slice with Slicing pipeline enabled or open a 📄 G-code above (0 popups)",
     chartObj: "Target",
     chartLimit: "Profile limit",
     chartPeak: "Peak",
     chartLayers: "layers",
-    chartSteps: "steps",
     chartLayerPrefix: "Layer ",
-    limitsSum: "Evidence, applied rules & limits (read-only · zero fabricated data)",
-    brandOrigin: "3DREPLIX® · Registered Trademark · Replix Core · Cuautitlán Izcalli, Mexico",
-    rulesLbl: "Rules",
-    sessionLbl: "Session",
-    noCsv: "No CSV",
-    colorOne: "color",
-    colorMany: "colors",
-    noColor: "No color",
-    readingProf: "Reading live OrcaSlicer profile...",
-    ready: "Ready",
-    chipPa: "PA",
-    chipFan: "Fan",
-    chipRet: "Retract",
-    chipLayer: "Layer",
-    chipBed: "Bed",
-    chipParams: "Params",
-    chipOff: "Off",
-    pipeTipHtml: "Auto-analysis with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code> and every <b>Slice plate</b> updates here automatically.",
-    guideTitle: "How to use Replix Check — G-code vs. Real print",
-    guideSub: "Read-only · 0 extra permissions · never alters your G-code or printer",
-    guideSteps: [
-      {
-        n: "1", tag: "One-time · 0 popups", title: "Auto pre-flight on Slice plate",
-        you: "You do: enable Process (Advanced) → Others → Slicing pipeline → Replix Check (or open 📄 G-code).",
-        app: "Replix does: checks nozzle compatibility, actually used filament, PA, fan, thermal jump, and plots layer flow vs. limit."
-      },
-      {
-        n: "2", tag: "Calibration", title: "Max Flowrate Test",
-        you: "You do: slice Calibration → Max Flowrate and drag the Caliper slider to the failure height.",
-        app: "Replix does: computes your real melt ceiling and gives Quality (70%) and Speed (86%) caps ready to copy."
-      },
-      {
-        n: "3", tag: "Optional · CSV / PDF", title: "G-code vs. Real print",
-        you: "You do: attach real telemetry via 📈 CSV or save a 1-page Pre-flight Sheet via 🖨 PDF.",
-        app: "Replix does: compares planned G-code against measured temperature & print time to isolate heater, nozzle, or motion limits."
-      }
-    ],
-    commTitle: "3DREPLIX® Community — Share real data & request metrics",
-    commSub: "100% offline · zero network · Cuautitlán Izcalli, Mexico",
-    commLeftH: "1. Anonymous physics snapshot (opt-in)",
-    commLeftDesc: "Zero filenames, zero STLs, zero IPs or secrets. Only measured physics (`printer × nozzle × polymer × parameters × outcome`) to improve deterministic rules together.",
-    commOutLbl: "How did this print turn out?",
-    commOutcomes: [
-      ["ok", "Printed well ✓"],
-      ["underextrusion", "Under-extrusion"],
-      ["warping", "Warping / lift"],
-      ["thermal_drop", "Thermal drop"],
-      ["other", "Other / pre-flight only"]
-    ],
-    commWishLbl: "What parameter or failure should Replix Check measure next?",
-    commWishPh: "e.g., min layer time, VFA speed bands, PETG stringing, overhangs...",
-    commCopyBtn: "📋 Copy anonymous JSON",
-    commDlBtn: "💾 Download .json",
-    commRightH: "2. Talk directly with the founder",
-    commRightDesc: "Replix Check is not a guessing chatbot: it is built from real measured physics and workshop feedback. Send us your JSON or tell us what breaks your prints:",
-    commIgLbl: "Instagram (quick DM / print photos)",
-    commMailLbl: "Email (send JSON or feedback)",
-    commWebLbl: "Replix Core & Digital Passport",
-    commCopyShort: "Copy",
-    commPrivacy: "Privacy first: this plugin has zero internet access (`Low risk`). Nothing leaves your PC unless you manually copy or send it.",
+    chartEmpty: "Open a G-code file to inspect the layer-by-layer volumetric flow curve.",
     pdfDocTitle: "REPLIX CHECK · PRE-FLIGHT SHEET",
     pdfDocSub: "Deterministic G-code physics analysis (read-only · zero fabricated data)",
     pdfKpiFlow: "FLOW / CEILING",
@@ -1177,15 +1336,19 @@ const I18N = {
   }
 };
 
+const PORCENTAJE_TOPE = { quality: 70, speed: 86 };
 const state = {
   estilo: "__ESTILO_INI__",
   modo: "__MODO_INI__",
   lang: "es",
   goal: "speed",
   chartMode: "auto",
+  optionsOpen: false,
+  limitsOpen: false,
   guideOpen: false,
   commOpen: false,
-  pipeTipDismissed: false,
+  nozzleOpen: false,
+  pipeTipOpen: false,
   commOutcome: "ok",
   commWish: "",
   copiedMsg: "",
@@ -1199,13 +1362,9 @@ const TIENE_PUENTE_ORCA = typeof window !== "undefined" && window.orca && typeof
 
 function escHtml(val) {
   return String(val == null ? "" : val)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-
 function t(k) { return (I18N[state.lang] || I18N.es)[k] || k; }
 
 function fmtDurShort(seg) {
@@ -1219,6 +1378,19 @@ function fmtDurShort(seg) {
   return `${s}s`;
 }
 
+function fmtBoquilla(v) {
+  if (!v) return state.lang === "en" ? "Material unset" : "Sin material";
+  const k = String(v).trim().toLowerCase();
+  const mapa = state.lang === "en" ? NOMBRES_BOQUILLA_EN : NOMBRES_BOQUILLA_ES;
+  return mapa[k] || v;
+}
+
+function esBoquillaDeclarada(v) {
+  if (!v) return false;
+  const k = String(v).trim().toLowerCase();
+  return k !== "" && k !== "no declarada" && k !== "sin material" && k !== "declarada" && k !== "not set";
+}
+
 function traducirTextoDinamico(txt) {
   if (!txt || state.lang !== "en") return txt || "";
   let out = String(txt);
@@ -1226,31 +1398,38 @@ function traducirTextoDinamico(txt) {
   out = out.replace(/^Cám (?=\d)/, "Chmb ");
   out = out.replace(/^Plato (\d+)/g, "Plate $1");
   out = out.replace(/ · Plato (\d+)/g, " · Plate $1");
-
   const pares = [
-    ["Perfil vivo · OrcaSlicer", "Live OrcaSlicer profile"],
+    ["Perfil vivo · OrcaSlicer", "Live profile · OrcaSlicer"],
     ["Perfil vivo de OrcaSlicer", "Live OrcaSlicer profile"],
+    ["Perfil activo de OrcaSlicer (aún sin G-code); lamina una pieza o abre un .gcode para analizar el flujo por capa.", "Active OrcaSlicer profile (no G-code yet); slice a part or open a .gcode to analyze layer flow."],
+    ["Perfil activo revisado", "Active profile checked"],
+    ["Perfil activo:", "Active profile:"],
     ["Slice Orca", "Orca slice"],
     ["Slice detectado", "Slice detected"],
     ["Exportado Orca", "Orca export"],
     ["Capa 2 · CSV:", "Layer 2 · CSV:"],
-    ["CSV sin filas activas:", "CSV has no active print rows:"],
     ["Sin telemetría", "No telemetry"],
+    ["Sin material", "Material unset"],
     ["Sin dato", "No data"],
     ["No declarada", "Not set"],
     ["No declarado", "Not set"],
+    ["Declarada", "Material unset"],
     ["Correcto", "OK"],
     ["Firme", "Steady"],
     ["Oscila", "Oscillating"],
     ["Lento vs. plan", "Slow vs. plan"],
+    ["Más rápido que plan", "Faster than planned"],
+    ["% del plan", "% of plan"],
+    ["plan/real", "planned/actual"],
+    ["Terminó más rápido de lo estimado, sin cuello cinemático.", "Finished ahead of schedule with no motion bottleneck."],
+    ["Sin cuello cinemático.", "No motion bottleneck."],
     ["Con pausa", "Paused"],
     ["Pausada", "Paused"],
     ["Tope físico", "Physical ceiling"],
     ["Transferencia", "Heat transfer"],
-    ["Declarada", "Declared"],
     ["Pre-vuelo G-code completado", "G-code pre-flight complete"],
     ["Pre-vuelo:", "Pre-flight:"],
-    ["Sin cámara declarada para ", "No chamber temperature set for "],
+    ["Sin cámara declarada para ", "No chamber temp set for "],
     ["Salto térmico Capa 1 → cuerpo", "Layer 1 → body thermal jump"],
     ["Diferencia ≥ 15 °C: las primeras capas del cuerpo se imprimen mientras la boquilla sigue ajustando.", "Delta ≥ 15 °C: early body layers print while the hotend is still settling."],
     ["Pressure Advance alto", "High Pressure Advance"],
@@ -1260,20 +1439,31 @@ function traducirTextoDinamico(txt) {
     ["Ventilador de capa en 0 % para PLA", "Part fan at 0% for PLA"],
     ["Sin enfriamiento en PLA los voladizos y puentes suelen deformarse.", "Without cooling on PLA, overhangs and bridges tend to curl or sag."],
     ["Pico de flujo en capa ", "Flow peak at layer "],
-    ["Esta pieza roza el techo de flujo de tu perfil; revisa con Max Flowrate si ves subextrusión.", "This slice approaches your profile flow ceiling; verify with Max Flowrate if under-extruding."],
+    ["Esta pieza roza o supera el techo de flujo de tu perfil; reduce velocidad o verifica con Max Flowrate.", "This slice approaches or exceeds your profile flow ceiling; lower speed or verify with Max Flowrate."],
     ["Boquilla de latón con ", "Brass nozzle with "],
+    ["Boquilla de latón incompatible con ", "Brass nozzle incompatible with "],
+    ["La carga abrasiva de ", "Abrasive filler in "],
+    [" desgasta el latón. Cambia a acero endurecido antes de imprimir.", " wears down brass. Switch to hardened steel before printing."],
     ["fibra (CF/GF)", "fiber (CF/GF)"],
     ["partículas Glow", "Glow particles"],
+    ["El material es abrasivo; cambia a acero endurecido antes de imprimir.", "Abrasive filament; switch to a hardened steel nozzle before printing."],
+    ["Rango declarado:", "Declared range:"],
+    ["Límite mecánico honesto: las propiedades de hoja técnica suelen requerir cámara caliente.", "Honest mechanical limit: datasheet properties usually require a heated chamber."],
+    ["Cambia a boquilla de acero endurecido en tu impresora y perfil antes de imprimir.", "Switch to a hardened steel nozzle on your printer and profile before printing."],
+    ["Reduce la velocidad en esas capas o verifica el límite con Max Flowrate.", "Lower speed on those layers or verify your ceiling with Max Flowrate."],
+    ["Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 15 °C).", "Bring Layer 1 temperature closer to body temp (delta < 15 °C)."],
+    ["Baja el ventilador de capa a ≤ 45 % para reducir warping y mejorar unión.", "Lower part cooling fan to ≤ 45% to reduce warping and improve adhesion."],
+    ["Confirma si usas extrusor directo; en directo el PA suele estar entre 0.02 y 0.08.", "Verify extruder type; direct-drive PA is typically 0.02–0.08."],
+    ["Declara temperatura de cámara o precalienta el recinto para minimizar warping.", "Set chamber temperature or preheat enclosure to minimize warping."],
+    ["Lamina una prueba Max Flowrate si quieres medir tu tope físico real.", "Run a Max Flowrate test to measure your real physical melt ceiling."],
     ["Límite de fusión en ", "Melt-zone limit on "],
     ["Cuello de botella térmico", "Thermal bottleneck"],
     ["Límite de ritmo/aceleración", "Motion/acceleration limit"],
     ["Tope medido por vernier:", "Caliper-measured ceiling:"],
     ["Tope medido con vernier.", "Caliper-measured ceiling."],
     ["Tope por vernier (sin telemetría térmica en vivo).", "Caliper ceiling (no live thermal telemetry)."],
-    ["Conecta un CSV real para medir estabilidad del calentador.", "Attach a real CSV to measure heater stability."],
-    ["Sin CSV real para comparar tiempo ejecutado vs. G-code.", "Attach a real CSV to compare real print time vs. G-code."],
     ["Sin prueba de flujo máximo en esta sesión.", "No Max Flow calibration test in this session."],
-    ["Falta medida física de flujo máximo.", "Missing physical Max Flow measurement."],
+    ["Declara el material de boquilla en OrcaSlicer.", "Set nozzle material in OrcaSlicer."],
     ["Sin alertas de pre-vuelo.", "No pre-flight warnings."],
     ["Perfil y entorno dentro de rango.", "Profile & environment within range."],
     ["Impresión normal sin prueba de flujo asociada; se evaluó el G-code sin telemetría en vivo.", "Standard print (no Max Flow test); evaluated G-code without live telemetry."],
@@ -1285,6 +1475,9 @@ function traducirTextoDinamico(txt) {
     ["La altura de falla proviene de medición declarada por el operador (vernier/inspección visual).", "Failure height comes from operator-declared measurement (caliper/visual inspection)."],
     ["Calentador firme", "Steady heater"],
     ["y ritmo cumplido", "and rhythm on target"],
+    ["y sin freno de ejes", "with no motion bottleneck"],
+    ["La falla en ", "Failure at "],
+    ["El tope medido", "The measured ceiling"],
     ["la falla en ", "failure at "],
     ["apunta a la zona de fusión.", "points to the melt zone."],
     ["Último escalón sano en ", "Last healthy step on "],
@@ -1292,7 +1485,10 @@ function traducirTextoDinamico(txt) {
     ["Oscilación térmica ≥ 3 °C fuera de rampa; revisar PID o corrientes de aire.", "Thermal oscillation ≥ 3 °C; check PID or drafts."],
     ["Desvío máximo ", "Max deviation "],
     [" contra objetivo.", " vs. target."],
-    ["Hubo pausa durante la sesión; el ritmo no se evalúa.", "Print was paused; rhythm not evaluated."],
+    ["más rápido que estimado", "faster than planned"],
+    [" s reales contra ", " s actual vs. "],
+    [" s reales vs. ", " s actual vs. "],
+    [" s planeados", " s planned"],
     ["Cámara medida ", "Measured chamber "],
     ["Capa 1 pide ", "Layer 1 asks "],
     ["Cuerpo pide ", "Body asks "],
@@ -1301,15 +1497,13 @@ function traducirTextoDinamico(txt) {
     ["Cama a ", "Bed at "],
     [" para ", " for "],
     [" en ", " on "],
-    ["aviso(s)", "warning(s)"],
+    [" avisos", " warnings"],
+    [" aviso", " warning"],
     ["capas", "layers"],
-    [" °C mín", " °C min"],
-    [" máx", " max"],
     ["acero endurecido", "hardened steel"],
     ["latón", "brass"],
     ["(sin telemetría)", "(no telemetry)"],
-    ["Listo", "Ready"],
-    ["Actualizado", "Updated"]
+    ["Listo", "Ready"]
   ];
   for (const [es, en] of pares) {
     if (out.includes(es)) out = out.split(es).join(en);
@@ -1317,11 +1511,105 @@ function traducirTextoDinamico(txt) {
   return out;
 }
 
-function fmtBoquilla(v) {
-  if (!v) return state.lang === "en" ? "Not set" : "Sin declarar";
-  const k = String(v).trim().toLowerCase();
-  const mapa = state.lang === "en" ? NOMBRES_BOQUILLA_EN : NOMBRES_BOQUILLA_ES;
-  return mapa[k] || v;
+function resolverAlturaLocal(escalones, alt) {
+  if (!escalones || !escalones.length || alt == null) return null;
+  let falla = null, sano = null;
+  for (let i = 0; i < escalones.length; i++) {
+    const e = escalones[i];
+    if (e.z_hasta != null && e.z_hasta >= alt) {
+      falla = e; sano = i > 0 ? escalones[i - 1] : null; break;
+    }
+  }
+  if (!falla) { const u = escalones[escalones.length - 1]; return { tope: u.valor, falla: null }; }
+  return { tope: sano ? sano.valor : null, falla: falla.valor };
+}
+
+function metricasActuales() {
+  const esc = (DATOS.prueba && DATOS.prueba.escalones_resumen) || [];
+  let tope = (DATOS.flujo || {}).tope_sano_mm3s;
+  let falla = (DATOS.flujo || {}).falla_mm3s;
+  if (esc.length && state.alturaMm != null) {
+    const r = resolverAlturaLocal(esc, state.alturaMm);
+    if (r) { tope = r.tope; falla = r.falla; }
+  }
+  const calcular = goal => tope != null ? +(tope * (PORCENTAJE_TOPE[goal] / 100)).toFixed(1) : null;
+  const q = calcular("quality");
+  const s = calcular("speed");
+  const active = state.goal === "quality" ? q : s;
+  const pref = (DATOS.flujo || {}).perfil_actual_mm3s;
+  const sliceP98 = (DATOS.flujo || {}).flujo_pico_p98_gcode_mm3s;
+  let estPref = "NO_EVALUABLE";
+  if (tope != null && pref != null) {
+    estPref = pref <= s ? "SOBRADO" : (pref <= tope ? "AL_LIMITE" : "EXCEDIDO");
+  }
+  return { tope, falla, q, s, active, pref, sliceP98, estPref };
+}
+
+function valorFlujoCopiar(m) {
+  return m.active != null ? m.active : m.pref;
+}
+
+// Una lectura nueva del Vernier sustituye las cifras originales también en la ficha PDF.
+function cuelloActual(m) {
+  const bn = DATOS.cuello_botella || {};
+  if (state.alturaMm == null || state.alturaMm === DATOS.flujo?.altura_vernier_mm) return bn;
+  if (!["TOPE_VERNIER_SIN_TELEMETRIA", "ZONA_FUSION_BOQUILLA"].includes(bn.tipo)) return bn;
+  if (m.tope == null) return { ...bn, titulo: "Max Flowrate", resumen: t("noCleanStep") };
+  const titulo = (bn.titulo || "").replace(/[\d.]+ mm³\/s/, `${Number(m.tope).toFixed(1)} mm³/s`);
+  const resumen = (bn.resumen || "").replace(/la falla en [\d.]+ mm³\/s/i,
+    m.falla == null ? "El tope medido" : `La falla en ${Number(m.falla).toFixed(1)} mm³/s`);
+  return { ...bn, titulo, resumen };
+}
+
+function cerrarMenus() {
+  state.optionsOpen = false;
+  state.limitsOpen = false;
+  renderMenus();
+}
+function toggleOptions(ev) {
+  if (ev) ev.stopPropagation();
+  state.optionsOpen = !state.optionsOpen;
+  if (state.optionsOpen) state.limitsOpen = false;
+  renderMenus();
+}
+function toggleLimits(ev) {
+  if (ev) ev.stopPropagation();
+  state.limitsOpen = !state.limitsOpen;
+  if (state.limitsOpen) state.optionsOpen = false;
+  renderMenus();
+}
+function toggleGuide() {
+  state.guideOpen = !state.guideOpen;
+  if (state.guideOpen) { state.commOpen = false; state.optionsOpen = false; state.limitsOpen = false; }
+  render();
+}
+let commReturnFocus;
+function toggleComm() {
+  state.commOpen = !state.commOpen;
+  if (state.commOpen) commReturnFocus = document.getElementById(state.optionsOpen ? "b-options" : "foot-comm");
+  if (state.commOpen) { state.guideOpen = false; state.optionsOpen = false; state.limitsOpen = false; }
+  render();
+  (state.commOpen ? document.getElementById("close-comm") : commReturnFocus).focus();
+}
+function toggleNozzle() { state.nozzleOpen = !state.nozzleOpen; render(); }
+function abrirPipeTip() { state.pipeTipOpen = true; render(); }
+function cerrarPipeTip() { state.pipeTipOpen = false; render(); }
+function setEstilo(e) { state.estilo = e; render(); }
+function setModo(m) { state.modo = m; render(); }
+function setLang(l) { state.lang = l; render(); }
+function setGoal(g) { state.goal = g; state.copiedMsg = ""; render(); }
+function setChartMode(cm) { state.chartMode = cm; render(); }
+function setCommOutcome(code) { state.commOutcome = code; renderComunidad(); }
+function onWishInput(v) { state.commWish = String(v || "").slice(0, 200); renderComunidadJson(); }
+function onSlider(v) { state.alturaMm = parseFloat(v); state.copiedMsg = ""; render(); }
+
+function abrirSelectorGcode() {
+  const el = document.getElementById("in-orca-gcode");
+  if (el) el.click();
+}
+function abrirSelectorCsv() {
+  const el = document.getElementById("in-orca-csv");
+  if (el) el.click();
 }
 
 function setStatusTxt(txt) {
@@ -1333,9 +1621,10 @@ function setStatusTxt(txt) {
 function aplicarNuevosDatos(nuevo, fuente, ver) {
   if (!nuevo || typeof nuevo !== "object") return;
   DATOS = nuevo;
+  state.nozzleOpen = false;
+  state.copiedMsg = "";
   if (ver != null) state.orcaVersion = ver;
   state.alturaMm = (DATOS.flujo || {}).altura_vernier_mm ?? null;
-  document.querySelectorAll(".js-printer-media").forEach(el => { delete el.dataset.renderedImg; });
   if (fuente) setStatusTxt(fuente);
   render();
 }
@@ -1372,8 +1661,10 @@ function orcaSubirArchivo(inputEl, cmd) {
 
 function iniciarPuenteOrca() {
   if (!TIENE_PUENTE_ORCA) return;
-  const acts = document.getElementById("orca-actions");
-  if (acts) acts.classList.remove("hidden");
+  ["orca-actions", "opt-li-prof", "opt-li-csv"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.remove("hidden");
+  });
   if (typeof window.orca.onMessage === "function") {
     window.orca.onMessage(msg => {
       if (!msg || typeof msg !== "object") return;
@@ -1393,167 +1684,6 @@ function iniciarPuenteOrca() {
   });
 }
 
-function hexToRgb(hex) {
-  let h = String(hex || "").replace("#", "").trim();
-  if (h.length === 3) h = h.split("").map(c => c + c).join("");
-  if (!/^[0-9a-fA-F]{6}$/.test(h)) return [96, 205, 255];
-  const n = parseInt(h, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function rgbaStr(hex, alpha, isLight) {
-  let [r, g, b] = hexToRgb(hex);
-  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-  if (!isLight && lum < 36) { r = 92; g = 104; b = 124; }
-  else if (isLight && lum > 236) { r = 148; g = 163; b = 184; }
-  return `rgba(${r},${g},${b},${alpha})`;
-}
-
-function coloresActivos() {
-  const ctx = DATOS.contexto || {};
-  const validos = (ctx.colores_filamento || []).filter(c => /^#[0-9a-fA-F]{6}$/.test(String(c))).slice(0, 16);
-  return { colores: validos, origen: ctx.colores_origen || "NO_EVALUABLE" };
-}
-
-function construirAuraEscenario(colores, isLight) {
-  if (!colores.length) {
-    const def = isLight ? "rgba(0,103,192,0.22)" : "rgba(96,205,255,0.28)";
-    return {
-      aura: `radial-gradient(circle, ${def} 0%, transparent 72%)`,
-      ring: `linear-gradient(135deg, ${def}, transparent)`
-    };
-  }
-  const aAura = isLight ? 0.44 : 0.64;
-  const aRing = isLight ? 0.72 : 0.88;
-  if (colores.length === 1) {
-    const c1 = rgbaStr(colores[0], aAura, isLight);
-    const r1 = rgbaStr(colores[0], aRing, isLight);
-    return {
-      aura: `radial-gradient(circle at 50% 50%, ${c1} 0%, transparent 74%)`,
-      ring: `linear-gradient(135deg, ${r1}, rgba(128,128,128,0.18))`
-    };
-  }
-  const n = colores.length;
-  const stopsA = [], stopsR = [];
-  for (let i = 0; i < n; i++) {
-    const p0 = ((i / n) * 100).toFixed(2);
-    const p1 = (((i + 1) / n) * 100).toFixed(2);
-    stopsA.push(`${rgbaStr(colores[i], aAura, isLight)} ${p0}% ${p1}%`);
-    stopsR.push(`${rgbaStr(colores[i], aRing, isLight)} ${p0}% ${p1}%`);
-  }
-  return {
-    aura: `conic-gradient(from -90deg, ${stopsA.join(", ")})`,
-    ring: `conic-gradient(from -90deg, ${stopsR.join(", ")})`
-  };
-}
-
-function construirFondoApp(colores, isLight, estilo) {
-  const list = colores.length ? colores : [isLight ? "#0078D4" : "#60CDFF"];
-  const n = Math.min(16, list.length);
-  const alphaMap = {
-    macos27: isLight ? (n > 4 ? 0.32 : 0.40) : (n > 4 ? 0.36 : 0.44),
-    win11: isLight ? (n > 4 ? 0.12 : 0.15) : (n > 4 ? 0.14 : 0.18),
-    orca: isLight ? (n > 4 ? 0.09 : 0.11) : (n > 4 ? 0.11 : 0.14)
-  };
-  const alpha = alphaMap[estilo] || 0.22;
-  const rad = n === 1 ? "920px" : (n <= 4 ? "720px" : (n <= 8 ? "520px" : "390px"));
-  const capas = [];
-  for (let i = 0; i < n; i++) {
-    const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
-    const rx = n === 1 ? 18 : Math.round(50 + 44 * Math.cos(ang));
-    const ry = n === 1 ? 14 : Math.round(50 + 42 * Math.sin(ang));
-    capas.push(`radial-gradient(${rad} circle at ${rx}% ${ry}%, ${rgbaStr(list[i], alpha, isLight)}, transparent 58%)`);
-  }
-  if (estilo === "win11") {
-    return { img: `${capas.join(", ")}, linear-gradient(${isLight ? "#f3f3f3,#f3f3f3" : "#202020,#202020"})`, size: "100% 100%" };
-  }
-  if (estilo === "orca") {
-    const base = isLight ? "#eef1f5" : "#1c1e21";
-    const grid = isLight ? "rgba(15,23,42,0.045)" : "rgba(255,255,255,0.032)";
-    const extras = new Array(n + 1).fill("100% 100%");
-    return {
-      img: `linear-gradient(${grid} 1px, transparent 1px), linear-gradient(90deg, ${grid} 1px, transparent 1px), ${capas.join(", ")}, linear-gradient(${base},${base})`,
-      size: `24px 24px, 24px 24px, ${extras.join(", ")}`
-    };
-  }
-  return {
-    img: `${capas.join(", ")}, ${isLight ? "linear-gradient(145deg, #e0f2fe 0%, #eef2ff 50%, #ecfdf5 100%)" : "linear-gradient(140deg, #07101d 0%, #0d1528 50%, #0f1021 100%)"}`,
-    size: "100% 100%"
-  };
-}
-
-function resolverAlturaLocal(escalones, alt) {
-  if (!escalones || !escalones.length || alt == null) return null;
-  let falla = null, sano = null;
-  for (let i = 0; i < escalones.length; i++) {
-    const e = escalones[i];
-    if (e.z_hasta != null && e.z_hasta >= alt) {
-      falla = e; sano = i > 0 ? escalones[i - 1] : null; break;
-    }
-  }
-  if (!falla) { const u = escalones[escalones.length - 1]; return { tope: u.valor, falla: null }; }
-  return { tope: sano ? sano.valor : null, falla: falla.valor };
-}
-
-function metricasActuales() {
-  const esc = (DATOS.prueba && DATOS.prueba.escalones_resumen) || [];
-  let tope = (DATOS.flujo || {}).tope_sano_mm3s;
-  let falla = (DATOS.flujo || {}).falla_mm3s;
-  if (esc.length && state.alturaMm != null) {
-    const r = resolverAlturaLocal(esc, state.alturaMm);
-    if (r) { tope = r.tope; falla = r.falla; }
-  }
-  const q = tope != null ? +(tope * 0.70).toFixed(1) : null;
-  const s = tope != null ? +(tope * 0.86).toFixed(1) : null;
-  const active = state.goal === "quality" ? q : s;
-  const pref = (DATOS.flujo || {}).perfil_actual_mm3s;
-  const sliceP98 = (DATOS.flujo || {}).flujo_pico_p98_gcode_mm3s;
-  let estPref = "NO_EVALUABLE";
-  if (tope != null && pref != null) {
-    estPref = pref <= s ? "SOBRADO" : (pref <= tope ? "AL_LIMITE" : "EXCEDIDO");
-  }
-  return { tope, falla, q, s, active, pref, sliceP98, estPref };
-}
-
-function valorFlujoCopiar(m) {
-  return m.active != null ? m.active : m.pref;
-}
-
-function setEstilo(e) { state.estilo = e; render(); }
-function setModo(m) { state.modo = m; render(); }
-function setGoal(g) { state.goal = g; render(); }
-function setChartMode(cm) { state.chartMode = cm; render(); }
-function toggleGuide() {
-  state.guideOpen = !state.guideOpen;
-  if (state.guideOpen) state.commOpen = false;
-  render();
-}
-function toggleComm() {
-  state.commOpen = !state.commOpen;
-  if (state.commOpen) state.guideOpen = false;
-  render();
-}
-function cerrarPipeTip() { state.pipeTipDismissed = true; render(); }
-function toggleLang() { state.lang = state.lang === "es" ? "en" : "es"; render(); }
-function setCommOutcome(code) { state.commOutcome = code; renderComunidad(); }
-function onWishInput(v) { state.commWish = String(v || "").slice(0, 200); renderComunidadJson(); }
-function onSlider(v) {
-  state.alturaMm = parseFloat(v);
-  document.querySelectorAll(".js-sl").forEach(el => el.value = state.alturaMm);
-  render();
-}
-
-function mostrarFeedbackCopia(msg) {
-  state.copiedMsg = msg;
-  if (state.copiedTimer) clearTimeout(state.copiedTimer);
-  render();
-  state.copiedTimer = setTimeout(() => {
-    state.copiedMsg = "";
-    state.copiedTimer = null;
-    render();
-  }, 1300);
-}
-
 function copiarTextoConCallback(texto, onOk, onErr) {
   if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
     navigator.clipboard.writeText(texto).then(
@@ -1564,7 +1694,6 @@ function copiarTextoConCallback(texto, onOk, onErr) {
     copiarFallbackTextarea(texto, onOk, onErr);
   }
 }
-
 function copiarFallbackTextarea(texto, onOk, onErr) {
   try {
     const ta = document.createElement("textarea");
@@ -1580,7 +1709,12 @@ function copiarFallbackTextarea(texto, onOk, onErr) {
     if (onErr) onErr();
   }
 }
-
+function mostrarFeedbackCopia(msg) {
+  state.copiedMsg = msg;
+  if (state.copiedTimer) clearTimeout(state.copiedTimer);
+  render();
+  state.copiedTimer = setTimeout(() => { state.copiedMsg = ""; state.copiedTimer = null; render(); }, 1400);
+}
 function copyOrca() {
   const m = metricasActuales();
   const a = DATOS.ajustes_orca || {};
@@ -1592,6 +1726,7 @@ function copyOrca() {
   copiarTextoConCallback(lines.join("\n"), () => mostrarFeedbackCopia(t("copied")), () => mostrarFeedbackCopia(t("copyErr")));
 }
 
+/* ================= COMUNIDAD OFFLINE (LOW RISK) ================= */
 function construirAporteAnonimo() {
   const ctx = DATOS.contexto || {};
   const fl = DATOS.flujo || {};
@@ -1601,7 +1736,7 @@ function construirAporteAnonimo() {
   const avisos = ((DATOS.semaforo_prevuelo || {}).avisos || []).map(a => a.codigo);
   return {
     schema: "replix-check-community-v1",
-    version: DATOS.version || "0.1.0",
+    version: DATOS.version || "0.2.0",
     slicer: (ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer",
     printer_model: ctx.impresora || null,
     nozzle_mm: ctx.boquilla_diametro_mm ?? null,
@@ -1626,21 +1761,16 @@ function construirAporteAnonimo() {
     feature_request: state.commWish.trim() || null
   };
 }
-
 function renderComunidadJson() {
   const pre = document.getElementById("c-json-preview");
   if (pre) pre.textContent = JSON.stringify(construirAporteAnonimo(), null, 2);
 }
-
 function renderComunidad() {
   const panel = document.getElementById("community-panel");
-  const btn = document.getElementById("b-comm");
   panel.classList.toggle("hidden", !state.commOpen);
-  btn.classList.toggle("active", state.commOpen);
-  btn.textContent = t("commBtn");
-  btn.title = t("commTip");
+  document.querySelector(".app-frame").inert = state.commOpen;
   if (!state.commOpen) return;
-
+  document.getElementById("close-comm").setAttribute("aria-label", state.lang === "en" ? "Close" : "Cerrar");
   document.getElementById("c-title").textContent = t("commTitle");
   document.getElementById("c-sub").textContent = t("commSub");
   document.getElementById("c-left-h").textContent = t("commLeftH");
@@ -1662,50 +1792,318 @@ function renderComunidad() {
     if (el && !el.dataset.tempLbl) el.textContent = t("commCopyShort");
   });
   document.getElementById("c-privacy").textContent = t("commPrivacy");
-
   const outs = I18N[state.lang].commOutcomes || [];
   document.getElementById("c-outcomes").innerHTML = outs.map(([code, lbl]) =>
-    `<button class="mini-btn outlined${state.commOutcome === code ? " active" : ""}" onclick="setCommOutcome('${escHtml(code)}')">${escHtml(lbl)}</button>`
+    `<button type="button" class="ui-btn${state.commOutcome === code ? " active" : ""}" style="height:28px;font-size:12px;" onclick="setCommOutcome('${escHtml(code)}')">${escHtml(lbl)}</button>`
   ).join("");
   renderComunidadJson();
 }
-
 function copiarAporteJson() {
   const txt = JSON.stringify(construirAporteAnonimo(), null, 2);
   const fb = document.getElementById("c-feedback");
-  copiarTextoConCallback(
-    txt,
-    () => { if (fb) { fb.textContent = t("copied"); setTimeout(() => { fb.textContent = ""; }, 1800); } },
-    () => { if (fb) fb.textContent = t("copyErr"); }
-  );
+  copiarTextoConCallback(txt, () => { if (fb) { fb.textContent = t("copied"); setTimeout(() => { fb.textContent = ""; }, 1800); } }, () => { if (fb) fb.textContent = t("copyErr"); });
 }
-
 function descargarAporteJson() {
   const txt = JSON.stringify(construirAporteAnonimo(), null, 2);
   try {
     const blob = new Blob([txt], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = "replix_check_aporte_anonimo.json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    a.href = url; a.download = "replix_check_aporte_anonimo.json";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 500);
-  } catch (e) {
-    copiarAporteJson();
-  }
+  } catch (e) { copiarAporteJson(); }
 }
-
 function copiarContacto(valor, btnEl) {
   copiarTextoConCallback(valor, () => {
     if (!btnEl) return;
-    btnEl.dataset.tempLbl = "1";
-    btnEl.textContent = "✓";
+    btnEl.dataset.tempLbl = "1"; btnEl.textContent = "✓";
     setTimeout(() => { delete btnEl.dataset.tempLbl; btnEl.textContent = t("commCopyShort"); }, 1200);
   });
 }
 
+function renderGuia() {
+  const panel = document.getElementById("guide-panel");
+  panel.classList.toggle("hidden", !state.guideOpen);
+  if (!state.guideOpen) return;
+  document.getElementById("g-title").textContent = t("guideTitle");
+  document.getElementById("g-sub").textContent = t("guideSub");
+  const pasos = I18N[state.lang].guideSteps;
+  document.getElementById("g-steps").innerHTML = pasos.map(p => `
+    <div class="guide-step">
+      <div class="flex spread" style="gap:8px;">
+        <div class="flex" style="gap:8px;">
+          <span class="guide-num">${escHtml(p.n)}</span>
+          <strong style="font-size:14px;">${escHtml(p.title)}</strong>
+        </div>
+        <span class="guide-tag">${escHtml(p.tag)}</span>
+      </div>
+      <div style="font-size:13px;line-height:1.45;">${escHtml(p.you)}</div>
+      <div style="font-size:12.5px;color:var(--muted);line-height:1.45;">${escHtml(p.app)}</div>
+    </div>
+  `).join("");
+}
+
+function renderMenus() {
+  document.getElementById("options-menu").classList.toggle("hidden", !state.optionsOpen);
+  document.getElementById("b-options").classList.toggle("active", state.optionsOpen);
+  document.getElementById("limits-popover").classList.toggle("hidden", !state.limitsOpen);
+}
+
+/* ================= GRÁFICAS SVG ULTRA-NÍTIDAS ================= */
+function renderPlotFlow(gFlow) {
+  const pts = gFlow.puntos || [];
+  if (!pts.length) return "";
+  const lim = gFlow.limite_perfil_mm3s != null ? Number(gFlow.limite_perfil_mm3s) : 0;
+  const vals = pts.map(p => Number(p.flujo_mm3s || 0));
+  const rawMax = Math.max(...vals, lim > 0 ? lim * 1.15 : 0, 8);
+  const stepY = rawMax <= 12 ? 2 : (rawMax <= 24 ? 4 : (rawMax <= 40 ? 5 : 10));
+  const maxY = Math.ceil(rawMax / stepY) * stepY;
+
+  const W = 780, H = 200;
+  const cMin = Number(pts[0].capa);
+  const cMax = Number(pts[pts.length - 1].capa);
+  const spanC = Math.max(1, cMax - cMin);
+  const xPx = c => ((c - cMin) / spanC) * W;
+  const yPx = v => H - (Math.max(0, v) / maxY) * H;
+  const xPct = c => ((c - cMin) / spanC) * 100;
+  const yPct = v => (1 - Math.max(0, v) / maxY) * 100;
+
+  let peakIdx = 0;
+  for (let i = 1; i < pts.length; i++) {
+    if (Number(pts[i].flujo_mm3s || 0) > Number(pts[peakIdx].flujo_mm3s || 0)) peakIdx = i;
+  }
+  const peakPt = pts[peakIdx];
+  const peakVal = Number(peakPt.flujo_mm3s || 0);
+  const peakC = Number(peakPt.capa);
+
+  const traceD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xPx(Number(p.capa)).toFixed(1)} ${yPx(Number(p.flujo_mm3s || 0)).toFixed(1)}`).join(" ");
+  const areaD = `${traceD} V${H} H0 Z`;
+
+  const yLimPx = lim > 0 ? yPx(lim) : -20;
+  const yLimPct = lim > 0 ? yPct(lim) : -10;
+  const tieneExceso = lim > 0 && peakVal > lim;
+
+  // Banda coral en rango de capas excedidas
+  let bandSvg = "";
+  let boundHtml = "";
+  const exIni = gFlow.capas_exceso_inicio;
+  const exFin = gFlow.capas_exceso_fin;
+  if (tieneExceso && exIni != null && exFin != null) {
+    const bx1 = xPx(exIni);
+    const bx2 = Math.max(bx1 + 10, xPx(exFin));
+    bandSvg = `<rect x="${bx1.toFixed(1)}" y="0" width="${(bx2 - bx1).toFixed(1)}" height="${H}" fill="url(#g-band)"/>`;
+    boundHtml += `<span class="pl-lbl pl-x pl-bound" style="left:${xPct(exIni).toFixed(2)}%">${exIni}</span>`;
+    if (exFin !== exIni && Math.abs(xPct(exFin) - xPct(exIni)) > 5) {
+      boundHtml += `<span class="pl-lbl pl-x pl-bound" style="left:${xPct(exFin).toFixed(2)}%">${exFin}</span>`;
+    }
+  }
+
+  // Ticks Y
+  const yTicks = [];
+  for (let v = 0; v <= maxY; v += stepY) {
+    yTicks.push(v);
+  }
+  const gridD = yTicks.map(v => `M0 ${yPx(v).toFixed(1)}H${W}`).join(" ");
+  const yHtml = yTicks.map(v => {
+    const esLim = lim > 0 && Math.abs(v - lim) < 0.05;
+    return `<span class="pl-lbl pl-y${esLim ? " pl-safe" : ""}" style="top:${yPct(v).toFixed(2)}%">${v}</span>`;
+  }).join("");
+
+  // Ticks X limpios sin colisionar con bounds
+  const xHtmlArr = [];
+  const xStep = spanC <= 20 ? 5 : (spanC <= 60 ? 5 : (spanC <= 150 ? 25 : Math.max(50, Math.round(spanC / 6 / 10) * 10)));
+  const candidatos = new Set([cMin, cMax]);
+  for (let c = xStep; c < cMax; c += xStep) {
+    if (c > cMin) candidatos.add(c);
+  }
+  Array.from(candidatos).sort((a, b) => a - b).forEach(c => {
+    const xp = xPct(c);
+    if (tieneExceso && exIni != null && (Math.abs(xp - xPct(exIni)) < 5.5 || (exFin != null && Math.abs(xp - xPct(exFin)) < 5.5))) return;
+    if (c !== cMax && Math.abs(xp - 100) < 5.5) return;
+    if (c !== cMin && xp < 5.5) return;
+    xHtmlArr.push(`<span class="pl-lbl pl-x" style="left:${xp.toFixed(2)}%">${c}</span>`);
+  });
+
+  const limSvg = lim > 0 ? `<line x1="0" x2="${W}" y1="${yLimPx.toFixed(1)}" y2="${yLimPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.6" stroke-dasharray="6 5"/>` : "";
+  const limLblHtml = lim > 0
+    ? `<span class="pl-lbl pl-safe pl-limit" style="bottom:calc(${(100 - yLimPct).toFixed(2)}% + 7px)">${escHtml(t("limitLabel"))} · ${lim.toFixed(1)} mm³/s</span>`
+    : "";
+
+  const dotCol = tieneExceso ? "var(--excess)" : "var(--flow)";
+  const pkX = xPct(peakC).toFixed(2);
+  const pkTop = yPct(peakVal).toFixed(2);
+  const pkBot = (100 - yPct(peakVal)).toFixed(2);
+  const peakHtml = `
+    <i class="pl-dot" style="left:${pkX}%;top:${pkTop}%;background:${dotCol};"></i>
+    <span class="pl-lbl pl-peak" style="left:${pkX}%;bottom:calc(${pkBot}% + 10px);color:${tieneExceso ? "var(--hot)" : "var(--brand-blue)"};">${peakVal.toFixed(1)}</span>
+  `;
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Flujo volumétrico por capa">
+      <defs>
+        <linearGradient id="g-base" x1="0" y1="0" x2="0" y2="1">
+          <stop stop-color="var(--flow)" stop-opacity="var(--fill-opacity)"/>
+          <stop offset="1" stop-color="var(--flow)" stop-opacity=".012"/>
+        </linearGradient>
+        <linearGradient id="g-above" x1="0" y1="0" x2="0" y2="1">
+          <stop stop-color="var(--excess)" stop-opacity="var(--peak-opacity)"/>
+          <stop offset="1" stop-color="var(--excess)" stop-opacity=".10"/>
+        </linearGradient>
+        <linearGradient id="g-band" x1="0" y1="0" x2="0" y2="1">
+          <stop stop-color="var(--excess)" stop-opacity="var(--band-opacity)"/>
+          <stop offset="1" stop-color="var(--excess)" stop-opacity=".04"/>
+        </linearGradient>
+        <clipPath id="cp-norm"><rect x="-4" y="${Math.max(0, yLimPx).toFixed(1)}" width="${W + 8}" height="${(H - Math.max(0, yLimPx) + 4).toFixed(1)}"/></clipPath>
+        <clipPath id="cp-high"><rect x="-4" y="-4" width="${W + 8}" height="${(Math.max(0, yLimPx) + 4).toFixed(1)}"/></clipPath>
+        <path id="p-trace" vector-effect="non-scaling-stroke" d="${traceD}" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+        <path id="p-area" d="${areaD}"/>
+      </defs>
+      <path d="${gridD}" fill="none" stroke="var(--rule)"/>
+      ${bandSvg}
+      ${lim > 0
+        ? `<use href="#p-area" clip-path="url(#cp-norm)" fill="url(#g-base)"/>
+           <use href="#p-area" clip-path="url(#cp-high)" fill="url(#g-above)"/>
+           ${limSvg}
+           <use href="#p-trace" clip-path="url(#cp-norm)" stroke="var(--flow)" stroke-width="2.6"/>
+           <use href="#p-trace" clip-path="url(#cp-high)" stroke="var(--excess)" stroke-width="3.1"/>`
+        : `<use href="#p-area" fill="url(#g-base)"/>
+           <use href="#p-trace" stroke="var(--flow)" stroke-width="2.6"/>`
+      }
+    </svg>
+    <span class="pl-lbl pl-unit">mm³/s</span>
+    ${yHtml}
+    ${limLblHtml}
+    ${peakHtml}
+    <span class="pl-lbl pl-layer">${escHtml(t("layerAxis"))}</span>
+    ${xHtmlArr.join("")}
+    ${boundHtml}
+  `;
+}
+
+function renderPlotThermal(gTerm) {
+  const pts = gTerm.puntos || [];
+  const temps = pts.map(p => Number(p.boq_real_c)).filter(v => !isNaN(v));
+  const obj = Number(gTerm.objetivo_c || temps[0] || 200);
+  // Margen mínimo ±3 °C alrededor del objetivo para que variaciones sanas de ±0.5 °C no parezcan fallas en sierra
+  const minT = Math.floor(Math.min(...temps, obj - 3.0) - 1);
+  const maxT = Math.ceil(Math.max(...temps, obj + 3.0) + 1);
+  const spanT = Math.max(6, maxT - minT);
+
+  const W = 780, H = 200;
+  const xPx = i => (i / Math.max(1, pts.length - 1)) * W;
+  const yPx = v => H - ((v - minT) / spanT) * H;
+  const yPct = v => (1 - (v - minT) / spanT) * 100;
+
+  const traceD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xPx(i).toFixed(1)} ${yPx(Number(p.boq_real_c)).toFixed(1)}`).join(" ");
+  const isErr = ((DATOS.componentes || {}).calentador || {}).estado === "ERROR";
+  const yObjPx = yPx(obj);
+  const yObjPct = yPct(obj);
+
+  const midT = Math.round((minT + maxT) / 2);
+  const yTicks = Array.from(new Set([minT, midT, Math.round(obj), maxT])).sort((a, b) => a - b);
+  const gridD = yTicks.map(v => `M0 ${yPx(v).toFixed(1)}H${W}`).join(" ");
+  const yHtml = yTicks.map(v =>
+    `<span class="pl-lbl pl-y${v === Math.round(obj) ? " pl-safe" : ""}" style="top:${yPct(v).toFixed(2)}%">${v}°</span>`
+  ).join("");
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Temperatura de boquilla por capa">
+      <path d="${gridD}" fill="none" stroke="var(--rule)"/>
+      <line x1="0" x2="${W}" y1="${yObjPx.toFixed(1)}" y2="${yObjPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.5" stroke-dasharray="6 5"/>
+      <path vector-effect="non-scaling-stroke" d="${traceD}" fill="none" stroke="${isErr ? "var(--excess)" : "var(--flow)"}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    <span class="pl-lbl pl-unit">°C</span>
+    ${yHtml}
+    <span class="pl-lbl pl-safe pl-limit" style="bottom:calc(${(100 - yObjPct).toFixed(2)}% + 7px)">${escHtml(t("targetLbl"))} · ${obj.toFixed(0)} °C</span>
+    <span class="pl-lbl pl-layer">${escHtml(t("layerAxis"))}</span>
+    <span class="pl-lbl pl-x" style="left:0%">${pts[0].capa}</span>
+    <span class="pl-lbl pl-x" style="left:100%">${pts[pts.length - 1].capa}</span>
+  `;
+}
+
+function renderPlotSteps(pr, m) {
+  const esc = pr.escalones_resumen || [];
+  const maxV = Math.max(...esc.map(e => Number(e.valor || 0)), m.pref || 0, 10);
+  const W = 780, H = 200;
+  const gap = Math.min(4, W / (esc.length * 3));
+  const bw = (W + gap) / esc.length - gap;
+  const corte = state.alturaMm != null
+    ? esc.findIndex(e => e.z_hasta != null && e.z_hasta >= state.alturaMm)
+    : esc.findIndex(e => m.falla != null && Number(e.valor) === Number(m.falla));
+  const xCorte = Math.max(0, corte * (bw + gap) - gap / 2);
+  const falla = corte < 0 ? "" : `${t("fail")} · ${Number(esc[corte].valor).toFixed(1)} mm³/s`;
+  const linea = corte < 0 ? "" : `<line x1="${xCorte}" x2="${xCorte}" y1="-3" y2="${H}" stroke="var(--excess)" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="1 5"/>`;
+  const etiqueta = corte < 0 ? "" : `<span class="pl-lbl pl-fail" style="left:clamp(84px, ${xCorte / W * 100}%, calc(100% - 84px))">${falla}</span>`;
+
+  const rects = esc.map((e, i) => {
+    const val = Number(e.valor || 0);
+    const x = i * (bw + gap);
+    const bh = (val / maxV) * H;
+    const y = H - bh;
+    const fallado = corte >= 0 && i >= corte;
+    const fill = fallado ? "url(#fail-stripes)" : "var(--flow)";
+    return `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="3" fill="${fill}" fill-opacity=".86"/>`;
+  }).join("");
+
+  const lim = Number(m.pref || 0);
+  const yLimPx = lim > 0 ? H - (lim / maxV) * H : -10;
+  const yLimPct = lim > 0 ? (1 - lim / maxV) * 100 : -10;
+  const limSvg = lim > 0 ? `<line x1="0" x2="${W}" y1="${yLimPx.toFixed(1)}" y2="${yLimPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.6" stroke-dasharray="6 5"/>` : "";
+  const posicion = yLimPct < 30 ? `top:calc(${yLimPct}% + 4px)` : `bottom:calc(${100 - yLimPct}% + 4px)`;
+  const limLbl = lim > 0 ? `<span class="pl-lbl pl-safe pl-limit" style="${posicion}">${escHtml(t("limitLabel"))} · ${lim.toFixed(1)} mm³/s</span>` : "";
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${state.lang === 'en' ? 'Max flow steps' : 'Escalones de flujo máximo'} ${falla}">
+      <defs>
+        <pattern id="fail-stripes" width="9" height="9" patternUnits="userSpaceOnUse">
+          <rect width="9" height="9" fill="var(--excess)" fill-opacity=".38"/>
+          <path d="M-1 1L1 -1 M0 9L9 0 M8 10L10 8" stroke="var(--hot)" stroke-width="1.5"/>
+        </pattern>
+      </defs>
+      <path d="M0 0H${W} M0 ${H/2}H${W} M0 ${H}H${W}" fill="none" stroke="var(--rule)"/>
+      ${rects}
+      ${limSvg}
+      ${linea}
+    </svg>
+    ${etiqueta}
+    <span class="pl-lbl pl-unit">mm³/s</span>
+    <span class="pl-lbl pl-y" style="top:0%">${Math.round(maxV)}</span>
+    <span class="pl-lbl pl-y" style="top:50%">${Math.round(maxV / 2)}</span>
+    <span class="pl-lbl pl-y" style="top:100%">0</span>
+    ${limLbl}
+    <span class="pl-lbl pl-x" style="left:0;transform:none">${Number(esc[0].valor)} mm³/s</span>
+    <span class="pl-lbl pl-x" style="right:0;transform:none">${Number(esc[esc.length - 1].valor)} mm³/s</span>
+  `;
+}
+
+function renderEmptyStage(ctx, m, bloqueo) {
+  const imgInfo = ctx.imagen_impresora || {};
+  const media = (imgInfo.disponible && imgInfo.data_uri)
+    ? `<img src="${escHtml(imgInfo.data_uri)}" alt="${escHtml(ctx.impresora || "3D Printer")}" />`
+    : SVG_IMPRESORA_RESPALDO;
+  const limNote = m.pref != null
+    ? (state.lang === "en" ? ` (${Number(m.pref).toFixed(1)} mm³/s profile limit)` : ` (límite configurado: ${Number(m.pref).toFixed(1)} mm³/s)`)
+    : "";
+  const btns = TIENE_PUENTE_ORCA
+    ? `<div class="empty-btns">
+         <button type="button" class="${bloqueo ? 'ui-btn' : 'copy-btn'}" style="height:36px;font-size:13px;" onclick="abrirSelectorGcode()">${SVG_IC.folder}<span>${escHtml(t("openGcode"))}</span></button>
+         <button type="button" class="ui-btn" style="height:36px;" onclick="abrirPipeTip()">${SVG_IC.zap}<span>${escHtml(t("emptyBtnAuto"))}</span></button>
+       </div>`
+    : "";
+  return `
+    <div class="empty-stage">
+      <div class="empty-printer">${media}</div>
+      <div class="empty-copy">
+        <h3>${escHtml(t("emptyTitle"))}</h3>
+        <p>${escHtml(t("emptyDesc"))}${escHtml(limNote)}</p>
+        ${btns}
+      </div>
+    </div>
+  `;
+}
+
+/* ================= MINI FICHA PDF (1 HOJA CARTA) ================= */
 function construirSvgPrint(m) {
   const gTerm = DATOS.grafica_termica || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
@@ -1717,10 +2115,10 @@ function construirSvgPrint(m) {
     const pts = gTerm.puntos;
     const temps = pts.map(p => Number(p.boq_real_c)).filter(v => !isNaN(v));
     const obj = Number(gTerm.objetivo_c || temps[0] || 200);
-    const minT = Math.floor(Math.min(...temps, obj) - 3);
-    const maxT = Math.ceil(Math.max(...temps, obj) + 2);
+    const minT = Math.floor(Math.min(...temps, obj - 3) - 1);
+    const maxT = Math.ceil(Math.max(...temps, obj + 3) + 1);
     const xOf = i => (pL + (i / (pts.length - 1)) * pw).toFixed(1);
-    const yOf = v => (pT + (1 - (v - minT) / Math.max(1, maxT - minT)) * ph).toFixed(1);
+    const yOf = v => (pT + (1 - (v - minT) / Math.max(6, maxT - minT)) * ph).toFixed(1);
     const poly = pts.map((p, i) => `${xOf(i)},${yOf(Number(p.boq_real_c))}`).join(" ");
     const yObj = yOf(obj);
     return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="145">
@@ -1731,12 +2129,11 @@ function construirSvgPrint(m) {
       <text x="${W - pR}" y="${H - 5}" text-anchor="end" font-size="9" font-family="monospace" fill="#526071">${escHtml(t("chartLayerPrefix") + pts[pts.length - 1].capa)}</text>
     </svg>`;
   }
-
   if (gFlow.disponible && gFlow.puntos && gFlow.puntos.length >= 2) {
     const pts = gFlow.puntos;
     const lim = Number(gFlow.limite_perfil_mm3s || 0);
     const vals = pts.map(p => Number(p.flujo_mm3s || 0));
-    const maxF = Math.max(...vals, lim * 1.1, 10);
+    const maxF = Math.max(...vals, lim * 1.15, 10);
     const xOf = i => (pL + (i / Math.max(1, pts.length - 1)) * pw).toFixed(1);
     const yOf = v => (pT + (1 - Math.max(0, v) / maxF) * ph).toFixed(1);
     const poly = pts.map((p, i) => `${xOf(i)},${yOf(Number(p.flujo_mm3s || 0))}`).join(" ");
@@ -1756,7 +2153,6 @@ function construirSvgPrint(m) {
       <text x="${W - pR}" y="${H - 5}" text-anchor="end" font-size="9" font-family="monospace" fill="#526071">${escHtml(t("chartLayerPrefix") + pts[pts.length - 1].capa)}</text>
     </svg>`;
   }
-
   if (pr.reconocida && pr.escalones_resumen && pr.escalones_resumen.length) {
     const esc = pr.escalones_resumen;
     const maxV = Math.max(...esc.map(e => Number(e.valor || 0)), 1);
@@ -1766,7 +2162,7 @@ function construirSvgPrint(m) {
       const bh = ((Number(e.valor || 0) / maxV) * ph).toFixed(1);
       const y = (pT + ph - Number(bh)).toFixed(1);
       const fallado = state.alturaMm != null && e.z_hasta != null && e.z_hasta >= state.alturaMm;
-      return `<rect x="${x}" y="${y}" width="${bw.toFixed(1)}" height="${bh}" fill="${fallado ? "#DC2626" : "#1E5BC6"}" fill-opacity="${fallado ? "0.4" : "0.85"}"/>`;
+      return `<rect x="${x}" y="${y}" width="${bw.toFixed(1)}" height="${bh}" fill="${fallado ? "#E85222" : "#1E5BC6"}" fill-opacity="${fallado ? "0.4" : "0.85"}"/>`;
     }).join("");
     return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="145">
       ${rects}
@@ -1774,7 +2170,6 @@ function construirSvgPrint(m) {
       <text x="${W - pR}" y="${H - 5}" text-anchor="end" font-size="9" font-family="monospace" fill="#526071">${escHtml(String(esc[esc.length - 1].valor || "") + " mm³/s")}</text>
     </svg>`;
   }
-
   return `<div style="padding:18px;text-align:center;font-size:8.5pt;color:#526071;">${escHtml(t("chartEmpty"))}</div>`;
 }
 
@@ -1782,10 +2177,10 @@ function construirHojaPdf() {
   const sheet = document.getElementById("print-sheet");
   if (!sheet) return;
   const ctx = DATOS.contexto || {};
-  const bn = DATOS.cuello_botella || {};
   const aj = DATOS.ajustes_orca || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
   const m = metricasActuales();
+  const bn = cuelloActual(m);
   const fmt = v => v != null ? Number(v).toFixed(1) : "—";
   const avisos = (DATOS.semaforo_prevuelo || {}).avisos || [];
 
@@ -1794,22 +2189,18 @@ function construirHojaPdf() {
   const kpiFlowSub = m.tope != null
     ? `${t("quality")} ${fmt(m.q)} · ${t("speed")} ${fmt(m.s)} [DERIVADO]`
     : (gFlow.pico_max_mm3s != null ? `${t("chartPeak")} ${fmt(gFlow.pico_max_mm3s)} mm³/s (L${gFlow.capa_pico_max || "?"}) [G-CODE]` : "[NO_EVALUABLE]");
-
   const kpiProfVal = m.pref != null ? `${fmt(m.pref)} mm³/s` : "—";
-  const kpiProfSub = (m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / perfil [G-CODE]` : "[G-CODE]";
-
+  const kpiProfSub = (m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / perfil [G-CODE]` : "[PERFIL]";
   const tC1 = aj.nozzle_temperature_initial_layer_actual;
   const tC = aj.nozzle_temperature;
   const kpiTempVal = tC != null ? `${Math.round(tC)} °C` : "—";
-  const kpiTempSub = `C1 ${tC1 != null ? Math.round(tC1) + "°" : "—"} · ${t("chipBed")} ${ctx.cama_temp_c != null ? Math.round(ctx.cama_temp_c) + "°" : "—"} [G-CODE]`;
-
+  const kpiTempSub = `C1 ${tC1 != null ? Math.round(tC1) + "°" : "—"} · ${t("physBed")} ${ctx.cama_temp_c != null ? Math.round(ctx.cama_temp_c) + "°" : "—"}`;
   const paTxt = ctx.pa_activo ? (ctx.pa_valor != null ? Number(ctx.pa_valor).toFixed(3) : "On") : t("chipOff");
   const fanTxt = (ctx.fan_min_pct != null || ctx.fan_max_pct != null)
-    ? `${Math.round(ctx.fan_min_pct ?? 0)}–${Math.round(ctx.fan_max_pct ?? ctx.fan_min_pct ?? 0)}%`
-    : "—";
+    ? `${Math.round(ctx.fan_min_pct ?? 0)}–${Math.round(ctx.fan_max_pct ?? ctx.fan_min_pct ?? 0)}%` : "—";
   const retTxt = ctx.retraccion_mm != null ? `${Number(ctx.retraccion_mm).toFixed(1)} mm` : "—";
   const kpiPhysVal = `PA ${paTxt}`;
-  const kpiPhysSub = `${t("chipFan")} ${fanTxt} · ${t("chipRet")} ${retTxt} [G-CODE]`;
+  const kpiPhysSub = `${t("physFan")} ${fanTxt} · ${t("physRetract")} ${retTxt}`;
 
   const filas = [];
   if (avisos.length) {
@@ -1826,11 +2217,14 @@ function construirHojaPdf() {
     filas.push(`<tr>
       <td><b>${escHtml(t("compEnv"))}</b></td>
       <td><span class="ps-tag ok">OK</span></td>
-      <td>${escHtml(traducirTextoDinamico("Sin alertas de pre-vuelo."))}</td>
+      <td>${escHtml(t("findingsAllOk"))}</td>
       <td><span class="ps-tag">G-CODE</span></td>
     </tr>`);
   }
-  const comps = DATOS.componentes || {};
+  const comps = { ...DATOS.componentes };
+  if (String(comps.boquilla?.valor).endsWith("mm³/s") && state.alturaMm != null) {
+    comps.boquilla = { ...comps.boquilla, valor: m.tope == null ? "—" : `${fmt(m.tope)} mm³/s` };
+  }
   [[t("compHeater"), comps.calentador], [t("compNozzle"), comps.boquilla], [t("compRhythm"), comps.ritmo]].forEach(([nom, c]) => {
     if (!c) return;
     const cls = c.estado === "OK" ? "ok" : (c.estado === "ERROR" ? "err" : (c.estado === "AVISO" ? "warn" : ""));
@@ -1846,7 +2240,7 @@ function construirHojaPdf() {
   const durTxt = fmtDurShort(ctx.duracion_planeada_s);
   const subMeta = [
     ctx.impresora || "OrcaSlicer",
-    `${fmtBoquilla(ctx.boquilla_material)}${ctx.boquilla_diametro_mm ? " " + ctx.boquilla_diametro_mm + " mm" : ""}`,
+    `${ctx.boquilla_diametro_mm ? ctx.boquilla_diametro_mm + " mm · " : ""}${fmtBoquilla(ctx.boquilla_material)}`,
     traducirTextoDinamico(ctx.material || "—"),
     ctx.total_capas ? `${ctx.total_capas} ${t("chartLayers")}` : "",
     durTxt,
@@ -1855,528 +2249,484 @@ function construirHojaPdf() {
 
   sheet.innerHTML = `
     <div class="ps-header">
-      <div class="ps-brand">
-        ${SVG_LOGO_R_PDF}
-        <div>
-          <div class="ps-title">${escHtml(t("pdfDocTitle"))}</div>
-          <div class="ps-sub">${escHtml(t("pdfDocSub"))}</div>
-        </div>
-      </div>
-      <div class="ps-meta">
-        <div><b>${escHtml(ctx.archivo_gcode || "OrcaSlicer")}</b></div>
-        <div>SHA-256: ${escHtml(ctx.sha256_16 || "—")} · ${escHtml((DATOS.generado_utc || "").replace("T", " ").replace("Z", " UTC"))}</div>
-      </div>
+      <div class="ps-brand">${SVG_LOGO_R_PDF}<div><div class="ps-title">${escHtml(t("pdfDocTitle"))}</div><div class="ps-sub">${escHtml(t("pdfDocSub"))}</div></div></div>
+      <div class="ps-meta"><div><b>${escHtml(ctx.archivo_gcode || "OrcaSlicer")}</b></div><div>SHA-256: ${escHtml(ctx.sha256_16 || "—")} · ${escHtml((DATOS.generado_utc || "").replace("T", " ").replace("Z", " UTC"))}</div></div>
     </div>
-
     <div class="ps-banner ${sevCls}">
       <div style="font-weight:800;font-size:10.5pt;">${escHtml(traducirTextoDinamico(bn.titulo || "—"))}</div>
       <div style="font-size:8.4pt;color:#334155;margin-top:2px;">${escHtml(subMeta)}</div>
       <div style="font-size:8.2pt;color:#526071;margin-top:2px;">${escHtml(traducirTextoDinamico(bn.resumen || ""))}</div>
     </div>
-
     <div class="ps-kpis">
       <div class="ps-kpi"><div class="ps-kpi-k">${escHtml(t("pdfKpiFlow"))}</div><div class="ps-kpi-v">${escHtml(kpiFlowVal)}</div><div class="ps-kpi-s">${escHtml(kpiFlowSub)}</div></div>
       <div class="ps-kpi"><div class="ps-kpi-k">${escHtml(t("pdfKpiProfile"))}</div><div class="ps-kpi-v">${escHtml(kpiProfVal)}</div><div class="ps-kpi-s">${escHtml(kpiProfSub)}</div></div>
       <div class="ps-kpi"><div class="ps-kpi-k">${escHtml(t("pdfKpiTemp"))}</div><div class="ps-kpi-v">${escHtml(kpiTempVal)}</div><div class="ps-kpi-s">${escHtml(kpiTempSub)}</div></div>
       <div class="ps-kpi"><div class="ps-kpi-k">${escHtml(t("pdfKpiPhys"))}</div><div class="ps-kpi-v">${escHtml(kpiPhysVal)}</div><div class="ps-kpi-s">${escHtml(kpiPhysSub)}</div></div>
     </div>
-
     <div class="ps-sec-title">${escHtml(t("pdfSecChart"))}</div>
     <div class="ps-chart-box">${construirSvgPrint(m)}</div>
-
     <div class="ps-sec-title">${escHtml(t("pdfSecTable"))}</div>
     <table class="ps-table">
-      <thead>
-        <tr>
-          <th style="width:26%;">${escHtml(t("pdfColCheck"))}</th>
-          <th style="width:14%;">${escHtml(t("pdfColStatus"))}</th>
-          <th>${escHtml(t("pdfColVal"))}</th>
-          <th style="width:15%;">${escHtml(t("pdfColOrigin"))}</th>
-        </tr>
-      </thead>
+      <thead><tr><th style="width:26%;">${escHtml(t("pdfColCheck"))}</th><th style="width:14%;">${escHtml(t("pdfColStatus"))}</th><th>${escHtml(t("pdfColVal"))}</th><th style="width:15%;">${escHtml(t("pdfColOrigin"))}</th></tr></thead>
       <tbody>${filas.join("")}</tbody>
     </table>
-
     <div class="ps-footer">
-      <div class="ps-foot-box">
-        <div style="font-weight:800;color:#14171C;margin-bottom:2px;">${escHtml(t("pdfFootCheckT"))}</div>
-        <div>${escHtml(t("pdfFootCheckB"))}</div>
-      </div>
-      <div class="ps-foot-box">
-        <div style="font-weight:800;color:#1E5BC6;margin-bottom:2px;">${escHtml(t("pdfFootCoreT"))}</div>
-        <div>${escHtml(t("pdfFootCoreB"))}</div>
-      </div>
+      <div class="ps-foot-box"><div style="font-weight:800;color:#14171C;margin-bottom:2px;">${escHtml(t("pdfFootCheckT"))}</div><div>${escHtml(t("pdfFootCheckB"))}</div></div>
+      <div class="ps-foot-box"><div style="font-weight:800;color:#1E5BC6;margin-bottom:2px;">${escHtml(t("pdfFootCoreT"))}</div><div>${escHtml(t("pdfFootCoreB"))}</div></div>
     </div>
   `;
 }
 
 function exportarPdf() {
+  cerrarMenus();
   construirHojaPdf();
-  if (typeof window.print === "function") {
-    window.print();
-  }
+  if (typeof window.print === "function") window.print();
 }
 
-function renderImpresoraYColores(isLight) {
-  const ctx = DATOS.contexto || {};
-  const imgInfo = ctx.imagen_impresora || {};
-  const { colores, origen } = coloresActivos();
-  const { aura, ring } = construirAuraEscenario(colores, isLight);
+/* ================= RENDER PRINCIPAL ================= */
+function iconoHallazgo(cod) {
+  if (cod === "SALTO_TERMICO_C1_C2" || cod === "BOQUILLA_CAPA1_FUERA_RANGO" || cod === "BOQUILLA_CUERPO_FUERA_RANGO" || cod === "CAMA_FRIA_MATERIAL_TECNICO" || cod === "CAMARA_BAJA_MEDIDA") return SVG_IC.thermo;
+  if (cod === "VENTILADOR_ALTO_TECNICO" || cod === "VENTILADOR_APAGADO_PLA") return SVG_IC.fan;
+  if (cod === "PA_ALTO_POSIBLE_BOWDEN") return SVG_IC.gauge;
+  if (cod === "BOQUILLA_LATON_ABRASIVO" || cod === "CAPA_EXCEDE_BOQUILLA" || cod === "CAPA_ALTA_BOQUILLA") return SVG_IC.nozzle;
+  if (cod === "PICO_FLUJO_CERCA_TECHO") return SVG_IC.flow;
+  return SVG_IC.warn;
+}
 
-  document.querySelectorAll(".js-printer-media").forEach(el => {
-    if (el.dataset.renderedImg === (imgInfo.data_uri || "SVG")) return;
-    el.dataset.renderedImg = imgInfo.data_uri || "SVG";
-    if (imgInfo.disponible && imgInfo.data_uri) {
-      const img = document.createElement("img");
-      img.className = "printer-stage-img";
-      img.src = imgInfo.data_uri;
-      img.alt = ctx.impresora || "3D Printer";
-      el.innerHTML = "";
-      el.appendChild(img);
-    } else {
-      el.innerHTML = SVG_IMPRESORA_RESPALDO;
+function nombresAbrasivos(ctx) {
+  const slots = ctx.slots_abrasivos || [];
+  if (slots.length) return slots.map(s => `${s.material} (T${s.slot})`).join(", ");
+  if (ctx.materiales_abrasivos?.length) return ctx.materiales_abrasivos.join(", ");
+  // Informes antiguos sin desglose de slots.
+  return String(ctx.material || "").split(/[;,+]/).map(s => s.trim())
+    .filter(s => /(?:^|[\s_-])(?:CF|GF|Glow)(?:$|[\s_-])|carbon|fibra|fosforescente|luminoso/i.test(s))
+    .join(", ");
+}
+
+function formatearFilaHallazgo(a, ctx, aj) {
+  const cod = String(a.codigo || "");
+  const isHot = a.severidad === "ROJO";
+  let titulo = traducirTextoDinamico(a.titulo || "");
+  let valor = "";
+  let detalle = "";
+
+  if (cod === "SALTO_TERMICO_C1_C2") {
+    const t1 = aj.nozzle_temperature_initial_layer_actual;
+    const tc = aj.nozzle_temperature;
+    titulo = state.lang === "en" ? "Thermal jump" : "Salto térmico";
+    if (t1 != null && tc != null) {
+      valor = `Δ ${Math.abs(Math.round(t1 - tc))} °C`;
+      detalle = state.lang === "en"
+        ? `Layer 1 → body · ${Math.round(t1)} → ${Math.round(tc)} °C`
+        : `Capa 1 → cuerpo · ${Math.round(t1)} → ${Math.round(tc)} °C`;
     }
-  });
+  } else if (cod === "VENTILADOR_ALTO_TECNICO") {
+    const familia = ctx.familia_material || "ASA";
+    const fam = (ctx.materiales_abrasivos || []).find(s => s.toUpperCase().startsWith(familia + "-")) || familia;
+    titulo = state.lang === "en" ? `High fan on ${fam}` : `Ventilador alto en ${fam}`;
+    if (ctx.fan_min_pct != null && ctx.fan_max_pct != null && ctx.fan_min_pct !== ctx.fan_max_pct) {
+      valor = `${Math.round(ctx.fan_min_pct)}–${Math.round(ctx.fan_max_pct)} %`;
+    } else if (ctx.fan_max_pct != null) {
+      valor = `${Math.round(ctx.fan_max_pct)} %`;
+    }
+  } else if (cod === "VENTILADOR_APAGADO_PLA") {
+    titulo = state.lang === "en" ? "Part fan off on PLA" : "Ventilador apagado en PLA";
+    valor = "0 %";
+  } else if (cod === "PA_ALTO_POSIBLE_BOWDEN") {
+    titulo = state.lang === "en" ? "High Pressure Advance" : "Pressure Advance alto";
+    valor = ctx.pa_valor != null ? Number(ctx.pa_valor).toFixed(3) : "> 0.12";
+  } else if (cod === "BOQUILLA_LATON_ABRASIVO") {
+    const nombre = nombresAbrasivos(ctx);
+    titulo = state.lang === "en" ? `Brass nozzle + ${nombre || "abrasive"}` : `Latón con ${nombre || "abrasivo"}`;
+    valor = state.lang === "en" ? "Critical" : "Crítico";
+    detalle = traducirTextoDinamico(a.detalle || "");
+  } else if (cod === "CAMARA_BAJA_MEDIDA") {
+    titulo = traducirTextoDinamico(a.titulo || "");
+    detalle = traducirTextoDinamico(a.detalle || "");
+  } else {
+    detalle = traducirTextoDinamico(a.detalle || "");
+  }
 
-  document.querySelectorAll(".js-printer-aura").forEach(el => { el.style.background = aura; });
-  document.querySelectorAll(".js-printer-ring").forEach(el => { el.style.background = ring; });
-
-  const shell = document.getElementById("app-shell");
-  const fondo = construirFondoApp(colores, isLight, state.estilo);
-  shell.style.backgroundImage = fondo.img;
-  shell.style.backgroundSize = fondo.size;
-
-  const origenSafe = escHtml(origen);
-  const htmlSwatches = colores.length
-    ? colores.map((c, idx) => `<span class="swatch-dot" style="background:${escHtml(c)};" title="T${idx + 1} · ${escHtml(c)} (${origenSafe})"></span>`).join("") +
-      `<span class="swatch-tag mono">${colores.length} ${escHtml(colores.length === 1 ? t("colorOne") : t("colorMany"))}</span>`
-    : `<span class="swatch-tag mono">${escHtml(t("noColor"))}</span>`;
-  document.querySelectorAll(".js-swatches").forEach(el => { el.innerHTML = htmlSwatches; });
-}
-
-function renderQuickChips() {
-  const ctx = DATOS.contexto || {};
-  const avisos = (DATOS.semaforo_prevuelo || {}).avisos || [];
-  const cods = new Set(avisos.map(a => a.codigo));
-
-  const paVal = ctx.pa_activo
-    ? (ctx.pa_valor != null ? Number(ctx.pa_valor).toFixed(3) : "On")
-    : (ctx.pa_valor != null ? `${t("chipOff")} (${Number(ctx.pa_valor).toFixed(2)})` : t("chipOff"));
-  const fanVal = (ctx.fan_min_pct != null || ctx.fan_max_pct != null)
-    ? (ctx.fan_min_pct === ctx.fan_max_pct || ctx.fan_max_pct == null
-      ? `${Math.round(ctx.fan_min_pct ?? ctx.fan_max_pct)} %`
-      : `${Math.round(ctx.fan_min_pct ?? 0)}–${Math.round(ctx.fan_max_pct)} %`)
-    : "—";
-  const retVal = ctx.retraccion_mm != null ? `${Number(ctx.retraccion_mm).toFixed(1)} mm` : "—";
-  const capVal = ctx.altura_capa_mm != null ? `${Number(ctx.altura_capa_mm).toFixed(2)} mm` : "—";
-  const bedVal = ctx.cama_temp_c != null ? `${Math.round(ctx.cama_temp_c)} °C` : "—";
-  const parVal = ctx.total_parametros_gcode ? `${ctx.total_parametros_gcode}` : "—";
-
-  const chips = [
-    [t("chipPa"), paVal, cods.has("PA_ALTO_POSIBLE_BOWDEN") ? "warn" : ""],
-    [t("chipFan"), fanVal, (cods.has("VENTILADOR_ALTO_TECNICO") || cods.has("VENTILADOR_APAGADO_PLA")) ? "warn" : ""],
-    [t("chipRet"), retVal, ""],
-    [t("chipLayer"), capVal, cods.has("CAPA_EXCEDE_BOQUILLA") ? "err" : (cods.has("CAPA_ALTA_BOQUILLA") ? "warn" : "")],
-    [t("chipBed"), bedVal, cods.has("CAMA_FRIA_MATERIAL_TECNICO") ? "err" : ""],
-    [t("chipParams"), parVal, ""],
-  ];
-  document.getElementById("quick-chips").innerHTML = chips.map(([k, v, cls]) => `
-    <div class="q-chip ${cls}">
-      <span class="q-chip-k">${escHtml(k)}</span>
-      <span class="q-chip-v mono">${escHtml(v)}</span>
-    </div>
-  `).join("");
-}
-
-function renderGuia() {
-  const panel = document.getElementById("guide-panel");
-  const btn = document.getElementById("b-guide");
-  panel.classList.toggle("hidden", !state.guideOpen);
-  btn.classList.toggle("active", state.guideOpen);
-  btn.textContent = t("guideBtn");
-  btn.title = t("guideTip");
-  if (!state.guideOpen) return;
-  document.getElementById("g-title").textContent = t("guideTitle");
-  document.getElementById("g-sub").textContent = t("guideSub");
-  const pasos = I18N[state.lang].guideSteps;
-  document.getElementById("g-steps").innerHTML = pasos.map(p => `
-    <div class="guide-step">
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="guide-num">${escHtml(p.n)}</span>
-          <strong style="font-size:14.5px;">${escHtml(p.title)}</strong>
-        </div>
-        <span class="guide-tag">${escHtml(p.tag)}</span>
-      </div>
-      <div style="font-size:13.5px;line-height:1.45;">${escHtml(p.you)}</div>
-      <div style="font-size:13px;color:var(--mut);line-height:1.45;">${escHtml(p.app)}</div>
-    </div>
-  `).join("");
+  return `<li class="${isHot ? "is-hot" : ""}">
+    ${iconoHallazgo(cod)}
+    <span class="item-title" title="${escHtml(titulo)}">${escHtml(titulo)}</span>
+    <strong>${escHtml(valor)}</strong>
+    ${detalle ? `<p class="detail">${escHtml(detalle)}</p>` : ""}
+  </li>`;
 }
 
 function render() {
   const m = metricasActuales();
   const ctx = DATOS.contexto || {};
   const comps = DATOS.componentes || {};
-  const bn = DATOS.cuello_botella || {};
+  const bn = cuelloActual(m);
   const pr = DATOS.prueba || {};
   const aj = DATOS.ajustes_orca || {};
+  const gFlow = DATOS.grafica_flujo_capas || {};
+  const gTerm = DATOS.grafica_termica || {};
   const isLight = state.modo === "light";
+  const fmt = v => v != null ? Number(v).toFixed(1) : "—";
 
-  document.documentElement.lang = state.lang;
+  // Tema y estilo
+  document.documentElement.lang = state.lang === "en" ? "en" : "es-MX";
   const shell = document.getElementById("app-shell");
   shell.className = `app-shell skin-${state.estilo}${isLight ? " light" : ""}`;
 
   ["macos27", "win11", "orca"].forEach(k => {
-    document.getElementById("b-" + k).classList.toggle("active", state.estilo === k);
+    const el = document.getElementById("b-" + k);
+    if (el) el.classList.toggle("active", state.estilo === k);
   });
   document.getElementById("b-dark").classList.toggle("active", !isLight);
   document.getElementById("b-light").classList.toggle("active", isLight);
-  document.getElementById("b-lang").textContent = state.lang === "es" ? "EN" : "ES";
-  document.getElementById("btn-gq").classList.toggle("active", state.goal === "quality");
-  document.getElementById("btn-gs").classList.toggle("active", state.goal === "speed");
+  document.getElementById("b-lang-es").classList.toggle("active", state.lang === "es");
+  document.getElementById("b-lang-en").classList.toggle("active", state.lang === "en");
 
-  // Textos y tooltips traducibles EN/ES
-  const bProf = document.getElementById("btn-prof-orca");
-  if (bProf) { bProf.textContent = t("profBtn"); bProf.title = t("profTip"); }
-  const bGc = document.getElementById("btn-gcode-orca");
-  if (bGc) { bGc.textContent = t("gcodeBtn"); bGc.title = t("gcodeTip"); }
-  const bCsv = document.getElementById("btn-csv-orca");
-  if (bCsv) { bCsv.textContent = t("csvBtn"); bCsv.title = t("csvTip"); }
-  const bPdf = document.getElementById("b-pdf");
-  if (bPdf) { bPdf.textContent = t("pdfBtn"); bPdf.title = t("pdfTip"); }
-  document.getElementById("grp-style").title = t("styleTip");
-  document.getElementById("grp-mode").title = t("modeTip");
-  document.getElementById("btn-gq").textContent = t("quality");
-  document.getElementById("btn-gs").textContent = t("speed");
-  document.getElementById("lbl-q").textContent = t("quality");
-  document.getElementById("lbl-s").textContent = t("speed");
-  document.getElementById("lbl-f").textContent = t("fail");
-  document.getElementById("lbl-vernier").textContent = t("vernier");
-  document.getElementById("lbl-limits-sum").textContent = t("limitsSum");
-  document.getElementById("lbl-brand-origin").textContent = t("brandOrigin");
-
-  // Tip sutil 1 sola vez si está en Orca sin Slicing pipeline activo y sin slice aún
-  const esSliceReal = !!(ctx.total_capas && ctx.total_capas > 0 && m.sliceP98 != null);
-  const mostrarPipeTip = TIENE_PUENTE_ORCA && !state.pipeTipDismissed && ctx.pipeline_activo === false && !esSliceReal;
-  const tipEl = document.getElementById("pipe-tip");
-  tipEl.classList.toggle("hidden", !mostrarPipeTip);
-  if (mostrarPipeTip) {
-    document.getElementById("pipe-tip-txt").innerHTML = t("pipeTipHtml");
-  }
-
-  renderGuia();
-  renderComunidad();
-  renderImpresoraYColores(isLight);
-  renderQuickChips();
-
-  const fmt = v => v != null ? Number(v).toFixed(1) : "—";
+  // Textos del header y menú Opciones
+  document.getElementById("lbl-open-gcode").textContent = t("openGcode");
+  document.getElementById("lbl-options").textContent = t("optionsBtn");
+  document.getElementById("lbl-opt-prof").textContent = t("optProf");
+  document.getElementById("lbl-opt-csv").textContent = t("optCsv");
+  document.getElementById("lbl-opt-csv-sub").textContent = t("optCsvSub");
+  document.getElementById("lbl-opt-comm").textContent = t("optComm");
+  document.getElementById("lbl-opt-guide").textContent = t("optGuide");
+  document.getElementById("lbl-opt-mode").textContent = t("optMode");
+  document.getElementById("lbl-opt-style").textContent = t("optStyle");
+  document.getElementById("lbl-opt-lang").textContent = t("optLang");
+  document.getElementById("b-dark").textContent = t("darkLbl");
+  document.getElementById("b-light").textContent = t("lightLbl");
   setStatusTxt(state.fuenteTxt || ctx.archivo_gcode || t("ready"));
-  document.querySelectorAll(".js-impresora").forEach(e => e.textContent = ctx.impresora || (state.lang === "en" ? "Printer" : "Impresora"));
-  const boqTxt = `${fmtBoquilla(ctx.boquilla_material)}${ctx.boquilla_diametro_mm ? " " + ctx.boquilla_diametro_mm + " mm" : ""}`;
-  const extraSlice = ctx.total_capas ? ` · ${ctx.total_capas} ${t("chartLayers")}${ctx.filamento_estimado_g ? " · " + Number(ctx.filamento_estimado_g).toFixed(1) + " g" : ""}` : "";
-  document.querySelectorAll(".js-subhw").forEach(e => e.textContent = `${boqTxt} · ${traducirTextoDinamico(ctx.material || "Material")}${extraSlice}`);
-  document.querySelectorAll(".js-capa-tag").forEach(e => e.textContent = DATOS.capa_evaluacion === "CAPA_2_TELEMETRIA" ? t("capa2") : t("capa1"));
-  document.querySelectorAll(".js-q").forEach(e => e.textContent = fmt(m.q));
-  document.querySelectorAll(".js-s").forEach(e => e.textContent = fmt(m.s));
-  document.querySelectorAll(".js-fail").forEach(e => e.textContent = fmt(m.falla));
-  document.querySelectorAll(".js-h").forEach(e => e.textContent = state.alturaMm != null ? state.alturaMm.toFixed(1) + " mm" : "—");
-  document.querySelectorAll(".js-bn-titulo").forEach(e => e.textContent = traducirTextoDinamico(bn.titulo || "—"));
-  document.querySelectorAll(".js-bn-resumen").forEach(e => e.textContent = traducirTextoDinamico(bn.resumen || ""));
 
-  // Mostrar todos los avisos de pre-vuelo si hay más de uno (R1.1..R1.8)
-  const avisos = (DATOS.semaforo_prevuelo || {}).avisos || [];
-  const extraAv = document.getElementById("extra-avisos");
-  if (avisos.length > 1) {
-    extraAv.classList.remove("hidden");
-    extraAv.innerHTML = avisos.map(a =>
-      `<span class="aviso-pill${a.severidad === "ROJO" ? " rojo" : ""}" title="${escHtml(traducirTextoDinamico(a.detalle))}">${escHtml(traducirTextoDinamico(a.titulo))}</span>`
-    ).join("");
-  } else {
-    extraAv.classList.add("hidden");
-    extraAv.innerHTML = "";
+  // Franja de hardware
+  document.getElementById("hw-printer").textContent = ctx.impresora || (state.lang === "en" ? "Printer" : "Impresora");
+  const diamTxt = ctx.boquilla_diametro_mm ? `${ctx.boquilla_diametro_mm} mm` : "—";
+  const boqMatDecl = esBoquillaDeclarada(ctx.boquilla_material);
+  document.getElementById("hw-nozzle").textContent = boqMatDecl
+    ? `${t("nozzleLbl")} ${diamTxt} · ${fmtBoquilla(ctx.boquilla_material)}`
+    : `${t("nozzleLbl")} ${diamTxt}`;
+
+  const colores = (ctx.colores_filamento || []).filter(c => /^#[0-9a-fA-F]{6}$/.test(String(c))).slice(0, 16);
+  document.getElementById("hw-swatches").innerHTML = colores.map((c, idx) =>
+    `<i style="background:${escHtml(c)}" title="T${idx + 1} · ${escHtml(c)}"></i>`
+  ).join("");
+  document.getElementById("hw-material").textContent = traducirTextoDinamico(ctx.material || "—");
+  for (const id of ["hw-printer", "hw-material"]) {
+    const el = document.getElementById(id);
+    el.title = el.textContent;
   }
 
-  // Botón copiar (nunca destruye nodos del DOM)
+  const esSoloPerfil = !!ctx.solo_perfil || (!ctx.total_capas && !gFlow.disponible && !gTerm.disponible && !pr.reconocida);
+  const totCapas = ctx.total_capas || 0;
+  const conExtr = ctx.capas_con_extrusion || (gFlow.puntos ? gFlow.puntos.length : 0);
+  const layersTxt = totCapas > 0
+    ? (conExtr > 0 && conExtr !== totCapas ? `${totCapas} ${t("layersWord")} (${conExtr} ${t("withExtrusion")})` : `${totCapas} ${t("layersWord")}`)
+    : t("noLayersYet");
+  document.getElementById("hw-layers").textContent = layersTxt;
+
+  const durTxt = fmtDurShort(ctx.duracion_planeada_s);
+  document.getElementById("hw-time-wrap").classList.toggle("hidden", !durTxt);
+  document.getElementById("hw-time").textContent = durTxt || "";
+
+  // Determinar hallazgos vs datos faltantes
+  const avisosAll = (DATOS.semaforo_prevuelo || {}).avisos || [];
+  const hallazgosAll = avisosAll.filter(a => a.categoria !== "FALTANTE" && a.codigo !== "CAMARA_NO_DEFINIDA");
+  const faltantesAvisos = avisosAll.filter(a => a.categoria === "FALTANTE" || a.codigo === "CAMARA_NO_DEFINIDA");
+
+  const tieneVernier = !!(pr.reconocida && pr.tipo === "FLUJO_MAXIMO" && pr.escalones_resumen && pr.escalones_resumen.length > 0);
+  const tieneTerm = !!(gTerm.disponible && gTerm.puntos && gTerm.puntos.length >= 2);
+  const tieneFlow = !!(gFlow.disponible && gFlow.puntos && gFlow.puntos.length);
+
+  // Construir encabezado de decisión (Hero)
+  let statusCls = "ok", statusIc = SVG_IC.ok, statusTxt = t("statusOk");
+  let heroTitle = "", heroBadge = "", heroBadgeCls = "ok";
+  let findingHtml = "", adviceHtml = "";
+  let heroAvisoCodigo = null;
+
+  const picoMax = gFlow.pico_max_mm3s != null ? Number(gFlow.pico_max_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null);
+  const limPref = m.pref != null ? Number(m.pref) : null;
+  const flujoExcede = !tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && picoMax > limPref;
+  const flujoCerca = !tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && !flujoExcede && (picoMax / limPref) >= 0.9;
+
+  const bloqueo = hallazgosAll.find(a => a.codigo === "BOQUILLA_LATON_ABRASIVO");
+  const conTope = tieneVernier && m.tope != null;
+  const objetivo = t(state.goal);
+  const porcentaje = PORCENTAJE_TOPE[state.goal];
+  if (bloqueo) {
+    heroAvisoCodigo = bloqueo.codigo;
+    statusCls = heroBadgeCls = "";
+    statusIc = SVG_IC.warn;
+    statusTxt = esSoloPerfil ? t("statusProfileRisk") : t("statusFix");
+    heroTitle = state.lang === "en" ? "Incompatible brass nozzle" : "Boquilla de latón incompatible";
+    heroBadge = state.lang === "en" ? "Critical" : "Crítico";
+    const culpable = escHtml(nombresAbrasivos(ctx) || (state.lang === "en" ? "Abrasive filament" : "Filamento abrasivo"));
+    findingHtml = state.lang === "en"
+      ? `Abrasive filler in <strong>${culpable}</strong> wears down the brass nozzle.`
+      : `La carga abrasiva de <strong>${culpable}</strong> desgasta la boquilla de latón.`;
+    adviceHtml = `${SVG_IC.advice}<span>${t("nozzleAdvice")}</span>`;
+  } else if (tieneVernier) {
+    const isErr = bn.severidad === "ROJO";
+    statusCls = isErr ? "" : "info";
+    statusIc = isErr ? SVG_IC.warn : SVG_IC.info;
+    statusTxt = tieneTerm ? t("statusLayer2") : t("statusMaxFlow");
+    const limiteTelemetria = bn.tipo === "TERMICO_CALENTADOR" || bn.tipo === "RITMO_EJES";
+    const fusion = bn.tipo === "ZONA_FUSION_BOQUILLA" && conTope;
+    heroTitle = limiteTelemetria ? traducirTextoDinamico(bn.titulo)
+      : (fusion ? (state.lang === "en" ? "Melt-zone limit" : "Límite de fusión") : "Max Flowrate");
+    heroBadge = conTope ? `${t("cleanCeiling")}: ${fmt(m.tope)} mm³/s` : "";
+    heroBadgeCls = isErr ? "" : "info";
+    if (limiteTelemetria || fusion) {
+      findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
+    } else {
+      findingHtml = t(!conTope && m.falla != null ? "noCleanStep" : "hintVernier");
+    }
+    const recomendacion = conTope
+      ? `<b>${objetivo} · ${porcentaje} % ${t("goalBase")}</b> · ${fmt(m.active)} mm³/s`
+      : (m.falla != null ? t("hintVernier") : t("measureFirst"));
+    adviceHtml = `${SVG_IC.advice}<span>${limiteTelemetria ? escHtml(traducirTextoDinamico(bn.accion || "")) : recomendacion}</span>`;
+  } else if (bn.tipo === "TERMICO_CALENTADOR" || bn.tipo === "RITMO_EJES") {
+    const isErr = bn.severidad === "ROJO";
+    statusCls = isErr ? "" : "warn";
+    statusIc = SVG_IC.warn;
+    statusTxt = t("statusLayer2");
+    heroTitle = traducirTextoDinamico(bn.titulo || "—");
+    heroBadge = bn.regla || "";
+    heroBadgeCls = isErr ? "" : "warn";
+    findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
+    adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
+  } else if (hallazgosAll.length && hallazgosAll[0].severidad === "ROJO") {
+    const p0 = hallazgosAll[0];
+    heroAvisoCodigo = p0.codigo;
+    statusCls = "";
+    statusIc = SVG_IC.warn;
+    statusTxt = esSoloPerfil ? t("statusProfileRisk") : t("statusFix");
+    heroTitle = traducirTextoDinamico(p0.titulo);
+    heroBadge = state.lang === "en" ? "Critical" : "Crítico";
+    heroBadgeCls = "";
+    findingHtml = escHtml(traducirTextoDinamico(p0.detalle || bn.resumen || ""));
+    adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || p0.detalle || ""))}</span>`;
+  } else if (flujoExcede || flujoCerca) {
+    heroAvisoCodigo = "PICO_FLUJO_CERCA_TECHO";
+    const pctOver = Math.round(((picoMax - limPref) / limPref) * 100);
+    const pctRatio = Math.round((picoMax / limPref) * 100);
+    statusCls = flujoExcede ? "" : "warn";
+    statusIc = SVG_IC.warn;
+    statusTxt = flujoExcede ? t("statusFix") : t("statusCheck");
+    heroTitle = flujoExcede ? t("heroFlowHigh") : t("heroFlowNear");
+    heroBadge = flujoExcede ? `+${pctOver} %` : `${pctRatio} %`;
+    heroBadgeCls = flujoExcede ? "" : "warn";
+    const cIni = gFlow.capas_exceso_inicio ?? gFlow.capa_pico_max ?? 1;
+    const cFin = gFlow.capas_exceso_fin ?? cIni;
+    const capasFrag = cFin !== cIni
+      ? t("findingLayerRange").replace("{a}", escHtml(cIni)).replace("{b}", escHtml(cFin))
+      : t("findingLayerSingle").replace("{a}", escHtml(cIni));
+    findingHtml = t("findingFlowTpl")
+      .replace("{pico}", escHtml(fmt(picoMax)))
+      .replace("{capas}", capasFrag)
+      .replace("{lim}", escHtml(fmt(limPref)));
+    adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlow")}</span>`;
+  } else if (hallazgosAll.length) {
+    const p0 = hallazgosAll[0];
+    heroAvisoCodigo = p0.codigo;
+    statusCls = esSoloPerfil ? "warn" : "warn";
+    statusIc = SVG_IC.warn;
+    statusTxt = esSoloPerfil ? t("statusProfile") : t("statusCheck");
+    heroTitle = traducirTextoDinamico(p0.titulo);
+    heroBadge = state.lang === "en" ? "Warning" : "Aviso";
+    heroBadgeCls = "warn";
+    findingHtml = escHtml(traducirTextoDinamico(p0.detalle || ""));
+    adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
+  } else {
+    statusCls = esSoloPerfil ? "info" : "ok";
+    statusIc = esSoloPerfil ? SVG_IC.info : SVG_IC.ok;
+    statusTxt = esSoloPerfil ? t("statusProfile") : t("statusOk");
+    heroTitle = esSoloPerfil ? t("heroProfileOk") : t("heroOkTitle");
+    heroBadge = "OK";
+    heroBadgeCls = "ok";
+    findingHtml = esSoloPerfil
+      ? escHtml(traducirTextoDinamico(bn.resumen || ""))
+      : (picoMax != null && limPref ? t("findingFlowTpl").replace("{pico}", escHtml(fmt(picoMax))).replace("{capas}", t("findingLayerSingle").replace("{a}", escHtml(gFlow.capa_pico_max || 1))).replace("{lim}", escHtml(fmt(limPref))) : escHtml(t("findingsAllOk")));
+    adviceHtml = `${SVG_IC.advice}<span>${esSoloPerfil ? t("adviceProfileOk") : t("adviceFlowOk")}</span>`;
+  }
+
+  const stEl = document.getElementById("diag-status");
+  stEl.className = `flex status${statusCls ? " " + statusCls : ""}`;
+  stEl.innerHTML = `${statusIc}<span>${escHtml(statusTxt)}</span>`;
+  document.getElementById("hero-h1").innerHTML = `${escHtml(heroTitle)}${heroBadge ? ` <span class="hero-badge${heroBadgeCls ? " " + heroBadgeCls : ""}">${escHtml(heroBadge)}</span>` : ""}`;
+  document.getElementById("hero-finding").innerHTML = findingHtml;
+  document.getElementById("hero-advice").innerHTML = adviceHtml;
+
+  // Selector Calidad / Velocidad (SÓLO en Max Flowrate)
+  const goalPills = document.getElementById("goal-pills");
+  goalPills.classList.toggle("hidden", !conTope);
+  if (conTope) {
+    goalPills.setAttribute("aria-label", t("cleanCeiling"));
+    for (const [id, goal] of [["btn-gq", "quality"], ["btn-gs", "speed"]]) {
+      const btn = document.getElementById(id);
+      const base = `${t(goal)} · ${PORCENTAJE_TOPE[goal]} %`;
+      btn.textContent = state.goal === goal ? `${base} ${t("goalBase")}` : base;
+      btn.setAttribute("aria-label", `${base} ${t("goalBase")}`);
+      btn.setAttribute("aria-pressed", String(state.goal === goal));
+      btn.classList.toggle("active", state.goal === goal);
+    }
+  }
+
+  // Selector de gráfica (cuando hay CSV térmico + curva de flujo o escalones)
+  const canToggleChart = tieneTerm && (tieneFlow || tieneVernier);
+  const cmPills = document.getElementById("chart-mode-pills");
+  cmPills.classList.toggle("hidden", !canToggleChart);
+  let modoGraf = "empty";
+  if (tieneTerm && state.chartMode === "thermal") modoGraf = "thermal";
+  else if (tieneVernier) modoGraf = "steps";
+  else if (tieneFlow) modoGraf = "flow";
+  else if (tieneTerm) modoGraf = "thermal";
+
+  if (canToggleChart) {
+    document.getElementById("cm-thermal").textContent = t("chartTabThermal");
+    document.getElementById("cm-flow").textContent = t("chartTabFlow");
+    document.getElementById("cm-thermal").classList.toggle("active", modoGraf === "thermal");
+    document.getElementById("cm-flow").classList.toggle("active", modoGraf !== "thermal");
+    document.getElementById("cm-thermal").setAttribute("aria-pressed", String(modoGraf === "thermal"));
+    document.getElementById("cm-flow").setAttribute("aria-pressed", String(modoGraf !== "thermal"));
+  }
+
+  // Render de gráfica SVG o estado vacío honesto
+  const figEl = document.getElementById("plot-figure");
+  const plotBox = document.getElementById("plot-box");
+  figEl.classList.toggle("is-empty", modoGraf === "empty");
+  if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow);
+  else if (modoGraf === "thermal") plotBox.innerHTML = renderPlotThermal(gTerm);
+  else if (modoGraf === "steps") plotBox.innerHTML = renderPlotSteps(pr, m);
+  else plotBox.innerHTML = renderEmptyStage(ctx, m, bloqueo);
+
+  // Vernier interactivo (SÓLO en Max Flowrate)
+  const vStrip = document.getElementById("vernier-strip");
+  vStrip.classList.toggle("hidden", !tieneVernier);
+  if (tieneVernier) {
+    document.getElementById("lbl-vernier").textContent = t("vernier");
+    const zMax = Math.max(...pr.escalones_resumen.map(x => x.z_hasta || 0)) || 10;
+    const sl = document.getElementById("vernier-sl");
+    sl.max = zMax.toFixed(1);
+    sl.value = state.alturaMm ?? sl.min;
+    sl.setAttribute("aria-valuetext", state.alturaMm != null ? `${state.alturaMm.toFixed(1)} mm` : t("measureFirst"));
+    document.getElementById("vernier-val").textContent = state.alturaMm != null ? `${state.alturaMm.toFixed(1)} mm` : "—";
+    document.getElementById("vernier-caps").textContent = m.falla == null ? "" : `${t("fail")}: ${fmt(m.falla)} mm³/s`;
+  }
+
+  // Un único protagonista. La calibración requiere al menos un escalón sano.
+  const nozzleBtn = document.getElementById("btn-nozzle");
+  const nozzleTip = document.getElementById("nozzle-tip");
+  nozzleBtn.classList.toggle("hidden", !bloqueo);
+  nozzleBtn.textContent = t("nozzleHelp");
+  nozzleBtn.setAttribute("aria-expanded", String(state.nozzleOpen));
+  nozzleTip.classList.toggle("hidden", !bloqueo || !state.nozzleOpen);
+  nozzleTip.innerHTML = `${t("nozzleInstall")}<strong>${t("nozzlePath")}</strong>`;
+  const copyBtn = document.getElementById("btn-copy");
+  const accionFlujo = conTope || flujoExcede || flujoCerca;
+  copyBtn.className = accionFlujo && !bloqueo ? "copy-btn" : "ui-btn";
+  copyBtn.classList.toggle("hidden", esSoloPerfil || (tieneVernier && !conTope) || (!!bloqueo && !accionFlujo));
   const valCopy = valorFlujoCopiar(m);
   const copyLbl = document.getElementById("copy-label");
   if (state.copiedMsg) {
     copyLbl.textContent = state.copiedMsg;
   } else if (valCopy != null) {
-    copyLbl.textContent = `${t("copyPre")} ${fmt(valCopy)} ${t("copyPost")}`;
+    copyLbl.textContent = conTope
+      ? `${t("copyCapPre")} ${fmt(valCopy)} mm³/s (${objetivo})`
+      : `${t("copyLimitPre")} ${fmt(valCopy)} ${t("copyUnit")}`;
   } else {
     copyLbl.textContent = t("copyNone");
   }
+  const hint = document.getElementById("action-hint");
+  hint.classList.toggle("hidden", !!bloqueo || tieneVernier || esSoloPerfil);
+  hint.textContent = t("hintPaste");
 
-  // Anillo central: tope medido > flujo pico P98 del slice > límite del perfil
-  const ringVal = m.tope != null ? m.tope : (esSliceReal ? m.sliceP98 : m.pref);
-  document.getElementById("ring-kicker").textContent = m.tope != null ? t("ringSafe") : (esSliceReal ? t("ringSlice") : (m.pref != null ? t("ringProfile") : t("ringPreflight")));
-  document.querySelectorAll(".js-ring-val").forEach(e => e.textContent = fmt(ringVal));
-  const escalaAnillo = Math.max(30, m.tope || 0, m.pref || 0, m.sliceP98 || 0);
-  const outerVal = m.tope != null ? m.tope : (esSliceReal ? m.sliceP98 : 0);
-  document.getElementById("ring-outer").setAttribute("stroke-dashoffset", (527.8 * (1 - Math.min(1, (outerVal || 0) / escalaAnillo))).toFixed(1));
-  document.getElementById("ring-inner").setAttribute("stroke-dashoffset", (395.8 * (1 - Math.min(1, (m.pref || 0) / escalaAnillo))).toFixed(1));
-
-  // Insignia de límite real del perfil vs demanda
-  const pctUso = (esSliceReal && m.pref && m.pref > 0) ? Math.round((m.sliceP98 / m.pref) * 100) : null;
-  const txtProf = m.estPref === "SOBRADO" ? `${t("profPrefix")} ${fmt(m.pref)} · ${t("profOver")}`
-    : m.estPref === "AL_LIMITE" ? `${t("profPrefix")} ${fmt(m.pref)} · ${t("profEdge")}`
-    : m.estPref === "EXCEDIDO" ? `${t("profPrefix")} ${fmt(m.pref)} · ${t("profExceed")}`
-    : (m.pref != null ? `${t("profPrefix")} ${fmt(m.pref)} mm³/s${pctUso != null ? " (" + pctUso + "%)" : ""}` : t("noFlow"));
-  document.querySelectorAll(".js-prof-badge").forEach(e => {
-    e.textContent = txtProf;
-    e.style.color = m.estPref === "SOBRADO" ? "var(--ok)" : (m.estPref === "EXCEDIDO" ? "var(--err)" : (m.estPref === "AL_LIMITE" ? "var(--warn)" : "var(--mut)"));
-  });
-
-  // Banner diagnóstico
-  const dot = document.getElementById("diag-dot");
-  const ban = document.getElementById("diag-banner");
-  if (bn.severidad === "ROJO") {
-    dot.textContent = "!"; dot.style.background = "var(--err)"; dot.style.color = "#fff"; ban.style.borderColor = "var(--err)";
-  } else if (bn.severidad === "AMARILLO") {
-    dot.textContent = "!"; dot.style.background = "var(--warn)"; dot.style.color = "#000"; ban.style.borderColor = "var(--warn)";
-  } else if (bn.severidad === "OK") {
-    dot.textContent = "✓"; dot.style.background = "var(--ok)"; dot.style.color = "#000"; ban.style.borderColor = "var(--ok)";
-  } else {
-    dot.textContent = "i"; dot.style.background = "var(--acc)"; dot.style.color = "var(--acc-txt)"; ban.style.borderColor = "var(--bdr)";
+  // Columna derecha: Otros hallazgos (sin repetir el hallazgo ya mostrado en Hero) + telemetría CSV si existe
+  const otrosHallazgos = hallazgosAll.filter(a => a.codigo !== heroAvisoCodigo);
+  const filasAside = [];
+  if (bloqueo && ["TERMICO_CALENTADOR", "RITMO_EJES"].includes(bn.tipo)) {
+    filasAside.push(formatearFilaHallazgo({ ...bn, detalle: bn.accion }, ctx, aj));
   }
-
-  // Vernier slider
-  const tieneVernier = pr.reconocida && pr.tipo === "FLUJO_MAXIMO" && pr.escalones_resumen && pr.escalones_resumen.length > 0;
-  document.querySelectorAll(".js-vernier-row").forEach(e => e.classList.toggle("hidden", !tieneVernier));
-  if (tieneVernier) {
-    const zMax = Math.max(...pr.escalones_resumen.map(x => x.z_hasta || 0), 10);
-    document.querySelectorAll(".js-sl").forEach(el => {
-      el.max = zMax.toFixed(1);
-      if (state.alturaMm != null) el.value = state.alturaMm;
-    });
-  }
-
-  // 4 tarjetas de hardware (2×2): cuando no hay CSV, muestra el Plan G-code real claramente etiquetado (cero datos inventados)
-  const calView = { ...(comps.calentador || {}) };
-  if (calView.estado === "NO_EVALUABLE" && (aj.nozzle_temperature != null || aj.nozzle_temperature_initial_layer_actual != null)) {
-    const tC = aj.nozzle_temperature ?? aj.nozzle_temperature_initial_layer_actual;
-    const t1 = aj.nozzle_temperature_initial_layer_actual;
-    calView.etiqueta = t("planGcodeTag");
-    calView.valor = (t1 != null && tC != null && Math.round(t1) !== Math.round(tC))
-      ? `${Math.round(t1)}→${Math.round(tC)} °C`
-      : `${Math.round(tC)} °C`;
-    calView.detalle = t("planHeaterDet");
-  }
-  const ritView = { ...(comps.ritmo || {}) };
-  if (ritView.estado === "NO_EVALUABLE" && (ctx.duracion_planeada_s || ctx.total_capas)) {
-    const dur = fmtDurShort(ctx.duracion_planeada_s);
-    ritView.etiqueta = t("planGcodeTag");
-    ritView.valor = dur || `${ctx.total_capas} ${t("chartLayers")}`;
-    ritView.detalle = t("planRhythmDet");
-  }
-
-  const listaComps = [
-    [t("compHeater"), "🔥", calView],
-    [t("compNozzle"), "🔩", comps.boquilla || {}],
-    [t("compRhythm"), "⏱", ritView],
-    [t("compEnv"), "⚠", comps.entorno || {}],
-  ];
-  document.getElementById("hw-tiles").innerHTML = listaComps.map(([nom, ic, c]) => {
-    const col = c.estado === "OK" ? "var(--ok)" : (c.estado === "ERROR" ? "var(--err)" : (c.estado === "AVISO" ? "var(--warn)" : "var(--acc2)"));
-    const etq = escHtml(nom === t("compNozzle") ? fmtBoquilla(c.etiqueta) : traducirTextoDinamico(c.etiqueta));
-    const valTxt = escHtml(traducirTextoDinamico(c.valor));
-    const detTxt = escHtml(traducirTextoDinamico(c.detalle));
-    return `<div class="hw-tile">
-      <div class="hw-ic">${ic}</div>
-      <div style="min-width:0;flex:1;">
-        <div class="flex justify-between items-center gap-2">
-          <span style="font-size:13.5px;color:var(--mut);font-weight:600;">${escHtml(nom)}</span>
-          <span style="font-size:13px;font-weight:700;color:${col};white-space:nowrap;">${etq}</span>
-        </div>
-        <div class="mono" style="font-size:22px;font-weight:800;letter-spacing:-0.02em;margin-top:2px;">${valTxt}</div>
-        <div style="font-size:13px;color:var(--mut);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${detTxt}">${detTxt}</div>
-      </div>
-    </div>`;
-  }).join("");
-
-  // Gráfica: determinar modo activo
-  const gTerm = DATOS.grafica_termica || {};
-  const gFlow = DATOS.grafica_flujo_capas || {};
-  const tieneTerm = !!(gTerm.disponible && gTerm.puntos && gTerm.puntos.length >= 2);
-  const tieneFlowPlan = !!(gFlow.disponible && gFlow.puntos && gFlow.puntos.length >= 2);
-
-  const pills = document.getElementById("chart-mode-pills");
-  pills.classList.toggle("hidden", !(tieneTerm && tieneFlowPlan));
-  document.getElementById("cm-thermal").textContent = t("chartTabThermal");
-  document.getElementById("cm-flow").textContent = t("chartTabFlow");
-
-  let modoGraf = "empty";
-  if (tieneTerm && (state.chartMode === "thermal" || state.chartMode === "auto")) modoGraf = "thermal";
-  else if (tieneVernier) modoGraf = "steps";
-  else if (tieneFlowPlan) modoGraf = "flow";
-  else if (tieneTerm) modoGraf = "thermal";
-
-  document.getElementById("cm-thermal").classList.toggle("active", modoGraf === "thermal");
-  document.getElementById("cm-flow").classList.toggle("active", modoGraf === "flow");
-
-  if (modoGraf === "thermal") {
-    document.getElementById("chart-title").textContent = t("chartThermal");
-    document.querySelectorAll(".js-chart-sub").forEach(e => e.textContent = `${t("chartObj")} ${gTerm.objetivo_c || "—"} °C · ${gTerm.puntos.length} ${t("chartLayers")}`);
-  } else if (modoGraf === "steps") {
-    document.getElementById("chart-title").textContent = t("chartFlowTest");
-    document.querySelectorAll(".js-chart-sub").forEach(e => e.textContent = `${pr.num_escalones} ${t("chartSteps")} · ${pr.escalon_min} → ${pr.escalon_max} mm³/s`);
-  } else if (modoGraf === "flow") {
-    document.getElementById("chart-title").textContent = t("chartFlowPlan");
-    const limTxt = gFlow.limite_perfil_mm3s != null ? ` · ${t("chartLimit")} ${fmt(gFlow.limite_perfil_mm3s)}` : "";
-    const pkTxt = gFlow.pico_max_mm3s != null ? ` · ${t("chartPeak")} ${fmt(gFlow.pico_max_mm3s)}` : "";
-    document.querySelectorAll(".js-chart-sub").forEach(e => e.textContent = `P98 ${fmt(gFlow.pico_p98_mm3s)}${pkTxt}${limTxt} · ${gFlow.puntos.length} ${t("chartLayers")}`);
-  } else {
-    document.getElementById("chart-title").textContent = t("chartLive");
-    document.querySelectorAll(".js-chart-sub").forEach(e => e.textContent = t("chartSubNoCsv"));
-  }
-
-  // Pie de límites con escape XSS estricto
-  const limHtml = (DATOS.limites || []).map(l => `<div>• ${escHtml(traducirTextoDinamico(l))}</div>`).join("") +
-    `<div class="mono" style="margin-top:5px;opacity:0.75;">${escHtml(t("rulesLbl"))}: ${escHtml((DATOS.reglas_disparadas || []).join(", "))} · ${escHtml(t("sessionLbl"))}: ${escHtml(ctx.session_id || t("noCsv"))} · SHA-256: ${escHtml(ctx.sha256_16 || "—")}</div>`;
-  document.getElementById("limits-content").innerHTML = limHtml;
-
-  requestAnimationFrame(() => drawChart(m, modoGraf));
-}
-
-function drawChart(m, modoGraf) {
-  const cv = document.getElementById("cv-main");
-  if (!cv) return;
-  const r = cv.getBoundingClientRect();
-  if (r.width < 20 || r.height < 20) return;
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.floor(r.width * dpr);
-  cv.height = Math.floor(r.height * dpr);
-  const c = cv.getContext("2d");
-  c.scale(dpr, dpr);
-  const w = r.width, h = r.height;
-  c.clearRect(0, 0, w, h);
-
-  const cs = getComputedStyle(document.getElementById("app-shell"));
-  const colLine = cs.getPropertyValue("--acc2").trim() || "#64d2ff";
-  const colOk = cs.getPropertyValue("--ok").trim() || "#30d158";
-  const colErr = cs.getPropertyValue("--err").trim() || "#ff453a";
-  const colGrid = cs.getPropertyValue("--grid").trim() || "rgba(255,255,255,0.1)";
-  const colTxt = cs.getPropertyValue("--mut").trim() || "rgba(255,255,255,0.6)";
-
-  if (modoGraf === "thermal") {
-    const g = DATOS.grafica_termica || {};
-    const pts = g.puntos || [];
-    const pad = { l: 42, r: 16, t: 12, b: 22 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-    const temps = pts.map(p => p.boq_real_c).filter(v => v != null);
-    const obj = g.objetivo_c || temps[0];
-    const minT = Math.floor(Math.min(...temps, obj) - 3);
-    const maxT = Math.ceil(Math.max(...temps, obj) + 2);
-    const xOf = i => pad.l + (i / (pts.length - 1)) * pw;
-    const yOf = tVal => pad.t + (1 - (tVal - minT) / Math.max(1, maxT - minT)) * ph;
-
-    c.strokeStyle = colGrid; c.lineWidth = 1;
-    [minT + 1, Math.round((minT + maxT) / 2), obj].forEach(tv => {
-      const y = yOf(tv);
-      c.beginPath(); c.moveTo(pad.l, y); c.lineTo(w - pad.r, y); c.stroke();
-      c.fillStyle = colTxt; c.font = "13px ui-monospace, monospace"; c.textAlign = "right";
-      c.fillText(tv + "°", pad.l - 6, y + 4);
-    });
-
-    c.setLineDash([4, 4]); c.strokeStyle = colTxt; c.globalAlpha = 0.55;
-    c.beginPath(); c.moveTo(pad.l, yOf(obj)); c.lineTo(w - pad.r, yOf(obj)); c.stroke();
-    c.setLineDash([]); c.globalAlpha = 1;
-
-    const isErr = (DATOS.componentes.calentador || {}).estado === "ERROR";
-    c.strokeStyle = isErr ? colErr : colLine; c.lineWidth = 2.5; c.beginPath();
-    pts.forEach((p, i) => {
-      const x = xOf(i), y = yOf(p.boq_real_c);
-      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
-    });
-    c.stroke();
-
-    c.fillStyle = colTxt; c.font = "13px ui-monospace, monospace"; c.textAlign = "left";
-    c.fillText(t("chartLayerPrefix") + pts[0].capa, pad.l, h - 4);
-    c.textAlign = "right";
-    c.fillText(t("chartLayerPrefix") + pts[pts.length - 1].capa, w - pad.r, h - 4);
-    return;
-  }
-
-  if (modoGraf === "steps") {
-    const esc = (DATOS.prueba || {}).escalones_resumen || [];
-    const pad = { l: 42, r: 16, t: 16, b: 26 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-    const maxV = Math.max(...esc.map(e => e.valor || 0), 1);
-    const bw = Math.max(2, pw / esc.length - 1.5);
-    esc.forEach((e, i) => {
-      const x = pad.l + (i / esc.length) * pw;
-      const bh = ((e.valor || 0) / maxV) * ph;
-      const fallado = state.alturaMm != null && e.z_hasta != null && e.z_hasta >= state.alturaMm;
-      c.fillStyle = fallado ? colErr : colLine;
-      c.globalAlpha = fallado ? 0.35 : 0.88;
-      c.fillRect(x, pad.t + ph - bh, bw, bh);
-    });
-    c.globalAlpha = 1;
-    c.fillStyle = colTxt; c.font = "13px ui-monospace, monospace"; c.textAlign = "left";
-    c.fillText((esc[0].valor || "") + " mm³/s", pad.l, h - 4);
-    c.textAlign = "right";
-    c.fillText((esc[esc.length - 1].valor || "") + " mm³/s", w - pad.r, h - 4);
-    return;
-  }
-
-  if (modoGraf === "flow") {
-    const g = DATOS.grafica_flujo_capas || {};
-    const pts = g.puntos || [];
-    const pad = { l: 46, r: 16, t: 18, b: 26 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-    const lim = g.limite_perfil_mm3s || 0;
-    const vals = pts.map(p => p.flujo_mm3s || 0);
-    const maxF = Math.max(...vals, lim * 1.08, 10);
-    const xOf = i => pad.l + (i / Math.max(1, pts.length - 1)) * pw;
-    const yOf = fVal => pad.t + (1 - Math.max(0, fVal) / maxF) * ph;
-
-    c.strokeStyle = colGrid; c.lineWidth = 1;
-    [0, Math.round(maxF / 2), Math.round(maxF)].forEach(v => {
-      const y = yOf(v);
-      c.beginPath(); c.moveTo(pad.l, y); c.lineTo(w - pad.r, y); c.stroke();
-      c.fillStyle = colTxt; c.font = "13px ui-monospace, monospace"; c.textAlign = "right";
-      c.fillText(v + "", pad.l - 6, y + 4);
-    });
-
-    c.beginPath();
-    pts.forEach((p, i) => {
-      const x = xOf(i), y = yOf(p.flujo_mm3s);
-      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
-    });
-    c.lineTo(xOf(pts.length - 1), pad.t + ph);
-    c.lineTo(xOf(0), pad.t + ph);
-    c.closePath();
-    c.fillStyle = colLine;
-    c.globalAlpha = 0.16;
-    c.fill();
-    c.globalAlpha = 1;
-
-    c.strokeStyle = colLine; c.lineWidth = 2.4; c.beginPath();
-    pts.forEach((p, i) => {
-      const x = xOf(i), y = yOf(p.flujo_mm3s);
-      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
-    });
-    c.stroke();
-
-    if (lim > 0) {
-      const yLim = yOf(lim);
-      c.setLineDash([5, 4]); c.strokeStyle = colOk; c.lineWidth = 1.8; c.globalAlpha = 0.88;
-      c.beginPath(); c.moveTo(pad.l, yLim); c.lineTo(w - pad.r, yLim); c.stroke();
-      c.setLineDash([]); c.globalAlpha = 1;
-      c.fillStyle = colOk; c.font = "bold 13px ui-monospace, monospace"; c.textAlign = "right";
-      c.fillText(`${t("chartLimit")}: ${Number(lim).toFixed(1)} mm³/s`, w - pad.r, Math.max(pad.t + 12, yLim - 5));
+  if (DATOS.capa_evaluacion === "CAPA_2_TELEMETRIA") {
+    const cal = comps.calentador || {};
+    const rit = comps.ritmo || {};
+    if (cal.valor && cal.valor !== "—") {
+      const clsC = cal.estado === "ERROR" ? "is-hot" : (cal.estado === "OK" ? "is-ok" : "");
+      filasAside.push(`<li class="${clsC}">${SVG_IC.thermo}<span class="item-title">${escHtml(t("compHeater"))} · ${escHtml(traducirTextoDinamico(cal.etiqueta || ""))}</span><strong>${escHtml(traducirTextoDinamico(cal.valor))}</strong><p class="detail">${escHtml(traducirTextoDinamico(cal.detalle || ""))}</p></li>`);
     }
-
-    c.fillStyle = colTxt; c.font = "13px ui-monospace, monospace"; c.textAlign = "left";
-    c.fillText(t("chartLayerPrefix") + pts[0].capa, pad.l, h - 4);
-    c.textAlign = "right";
-    c.fillText(t("chartLayerPrefix") + pts[pts.length - 1].capa, w - pad.r, h - 4);
-    return;
+    if (rit.valor && rit.valor !== "—") {
+      const clsR = rit.estado === "AVISO" ? "" : (rit.estado === "OK" ? "is-ok" : "is-info");
+      filasAside.push(`<li class="${clsR}">${SVG_IC.clock}<span class="item-title">${escHtml(t("compRhythm"))} · ${escHtml(traducirTextoDinamico(rit.etiqueta || ""))}</span><strong>${escHtml(traducirTextoDinamico(rit.valor))}</strong><p class="detail">${escHtml(traducirTextoDinamico(rit.detalle || ""))}</p></li>`);
+    }
   }
+  otrosHallazgos.slice(0, 4).forEach(a => filasAside.push(formatearFilaHallazgo(a, ctx, aj)));
 
-  c.fillStyle = colTxt; c.font = "15px system-ui, sans-serif"; c.textAlign = "center";
-  c.fillText(t("chartEmpty"), w / 2, h / 2);
+  document.getElementById("lbl-findings").textContent = t("findingsH");
+  document.getElementById("cnt-findings").textContent = String(filasAside.length);
+  document.getElementById("list-findings").innerHTML = filasAside.length
+    ? filasAside.join("")
+    : `<li class="is-ok">${SVG_IC.ok}<span class="item-title">${escHtml(t("findingsEmpty"))}</span><strong>OK</strong></li>`;
+
+  // Columna derecha: Sin declarar (cámara, material boquilla si falta)
+  const filasMissing = [];
+  faltantesAvisos.forEach(a => {
+    const fam = ctx.familia_material || "ASA";
+    const tit = a.codigo === "CAMARA_NO_DEFINIDA"
+      ? `${t("missingChamberTitle")} ${fam}`
+      : traducirTextoDinamico(a.titulo || "");
+    filasMissing.push(`<li>${SVG_IC.missing}<span class="item-name">${escHtml(tit)}</span></li>`);
+  });
+  if (!boqMatDecl) {
+    const det = ctx.abrasivo_detectado ? t("missingNozzleDet") : t("missingNozzleDetGen");
+    filasMissing.push(`<li>${SVG_IC.missing}<span class="item-name">${escHtml(t("missingNozzleTitle"))}</span><p class="detail">${escHtml(det)}</p></li>`);
+  }
+  document.getElementById("lbl-missing").textContent = t("missingH");
+  document.getElementById("cnt-missing").textContent = String(filasMissing.length);
+  document.getElementById("list-missing").innerHTML = filasMissing.length
+    ? filasMissing.join("")
+    : `<li class="is-ok">${SVG_IC.ok}<span class="item-name" style="color:var(--muted);">${escHtml(t("missingEmpty"))}</span></li>`;
+
+  // Parámetros físicos al pie de la columna derecha (`id="quick-chips"`)
+  const retVal = ctx.retraccion_mm != null ? `${Number(ctx.retraccion_mm).toFixed(1)} mm` : "—";
+  const capVal = ctx.altura_capa_mm != null ? `${Number(ctx.altura_capa_mm).toFixed(2)} mm` : "—";
+  const bedVal = ctx.cama_temp_c != null ? `${Math.round(ctx.cama_temp_c)} °C` : "—";
+  const cods = new Set(avisosAll.map(a => a.codigo));
+  const capCls = cods.has("CAPA_EXCEDE_BOQUILLA") ? "is-hot" : (cods.has("CAPA_ALTA_BOQUILLA") ? "is-warn" : "");
+  const bedCls = cods.has("CAMA_FRIA_MATERIAL_TECNICO") ? "is-hot" : "";
+  document.getElementById("quick-chips").innerHTML = `
+    <div><dt>${escHtml(t("physRetract"))}</dt><dd>${escHtml(retVal)}</dd></div>
+    <div class="${capCls}"><dt>${escHtml(t("physLayer"))}</dt><dd>${escHtml(capVal)}</dd></div>
+    <div class="${bedCls}"><dt>${escHtml(t("physBed"))}</dt><dd>${escHtml(bedVal)}</dd></div>
+  `;
+
+  // Footer y popover de límites
+  const nParams = ctx.total_parametros_gcode ? `${ctx.total_parametros_gcode} ${t("footParams")}` : "";
+  const footParts = [t("footReadOnly"), nParams, t("footZeroFake")].filter(Boolean);
+  document.getElementById("foot-left").innerHTML = footParts.map(p => escHtml(p)).join('<i class="foot-dot"></i>');
+  document.getElementById("foot-loc").textContent = t("footLoc");
+  document.getElementById("foot-comm-label").textContent = t("footCommunity");
+
+  document.getElementById("lbl-limits-title").textContent = t("limitsTitle");
+  document.getElementById("limits-content").innerHTML =
+    (DATOS.limites || []).map(l => `<div>• ${escHtml(traducirTextoDinamico(l))}</div>`).join("") +
+    `<div class="mono" style="margin-top:6px;color:var(--muted);">${escHtml(t("rulesLbl"))}: ${escHtml((DATOS.reglas_disparadas || []).join(", "))} · ${escHtml(t("sessionLbl"))}: ${escHtml(ctx.session_id || t("noCsv"))} · SHA-256: ${escHtml(ctx.sha256_16 || "—")}</div>`;
+
+  // Tip pipeline
+  const tipEl = document.getElementById("pipe-tip");
+  tipEl.classList.toggle("hidden", !state.pipeTipOpen);
+  if (state.pipeTipOpen) document.getElementById("pipe-tip-txt").innerHTML = t("pipeTipHtml");
+
+  renderMenus();
+  renderGuia();
+  renderComunidad();
 }
 
-window.addEventListener("resize", render);
+document.addEventListener("click", () => { if (state.optionsOpen || state.limitsOpen) cerrarMenus(); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    if (state.commOpen) { toggleComm(); return; }
+    state.nozzleOpen = false;
+    state.optionsOpen = false; state.limitsOpen = false; state.guideOpen = false; state.commOpen = false; state.pipeTipOpen = false;
+    render();
+  }
+});
 window.addEventListener("beforeprint", construirHojaPdf);
 render();
 iniciarPuenteOrca();

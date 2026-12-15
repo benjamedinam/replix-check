@@ -1,40 +1,56 @@
 # Replix Check
 
-**Read-only 3D print pre-flight & volumetric flow bottleneck diagnostics inside OrcaSlicer 2.5+.**  
-*Zero fabricated data · Zero permission popups · Zero cloud uploads · 100 % Python standard library.*
+**Catch volumetric flow spikes, brass-nozzle wear, and risky print settings *before* you hit Print — right inside OrcaSlicer 2.5+.**  
+*100 % Offline · Zero Permission Popups (`Low risk`) · Strictly Read-Only · Zero AI Guesswork · Pure Python stdlib.*
 
 Built by **3DREPLIX®** (`Replix Core`) — Engineered in Cuautitlán Izcalli, Mexico.
 
+![Replix Check v0.2 — Dark Mode Volumetric Flow Spike Diagnostics](docs/assets/preview_dark_en.png)
+
+| Light Mode (EN / ES) | Max Flowrate Caliper + Layer-2 Telemetry |
+|---|---|
+| ![Replix Check v0.2 — Light Mode](docs/assets/preview_light_en.png) | ![Replix Check v0.2 — Max Flowrate Caliper](docs/assets/preview_max_flow_en.png) |
+
 ---
 
-## What Replix Check Does (EN)
+## 💬 We Want Your Feedback! (Drop a Comment / Issue)
 
-Most slicer tools either guess with AI chatbots or wait until a print fails on camera. **Replix Check** runs **deterministic physics** directly inside OrcaSlicer before and after you print, telling you the exact origin of every number (`G-CODE`, `MEASURED`, `DECLARED`, `DERIVED`, or `NOT EVALUABLE`):
+**Replix Check** is 100 % free, open-source (Apache-2.0), and shaped directly by real 3D printing makers and engineers.  
+**Tell us what you think!** Leave a comment on OrcaCloud or open a GitHub Issue with:
+- Your **printer + material** and whether the warnings caught something real.
+- Any **missing physical check** you want in `v0.3` (cooling, retraction, overhangs, extrusion width, PA, etc.).
+- UI/UX ideas or bugs — we read and reply to every single comment.
+
+*(You can also click **Community** at the bottom-right inside the plugin to copy an optional anonymous JSON snapshot — zero filenames, zero STLs, zero network calls.)*
+
+---
+
+## What Problem Does It Solve?
+
+Most slicer plugins either guess with LLMs or wait until spaghetti shows up on camera. **Replix Check** runs **deterministic physics** directly on your active OrcaSlicer preset and sliced `.gcode`, showing the exact origin of every number (`G-CODE`, `MEASURED`, `DECLARED`, `DERIVED`, or `NOT EVALUABLE`):
 
 ### 1. Automatic Physical Pre-flight (`R1.1`–`R1.8`) — Any Printer, G-code Only
-- **Abrasive vs. brass check:** Flags `CF` / `GF` / `Glow` filaments paired with a brass nozzle.
-- **Active-slot aware:** Multi-color / AMS / MMU profiles only evaluate the slots actually extruded (`> 0.01 g`), avoiding false chamber warnings when slot 1 is ASA but the part only prints PLA in slot 4.
-- **Layer height vs. nozzle diameter:** Flags layers `> 75 %` (warning) and `> 90 %` (critical).
-- **Thermal & environment checks:** Layer 1 → body jump `>= 15 °C`, cold bed or missing chamber for `ASA`/`ABS`/`PA`/`PC`/`PPA`, and temperature outside your declared TDS range.
-- **Pressure Advance & cooling sanity:** Flags `PA > 0.12` (common Bowden value accidentally left on direct-drive), high part cooling (`> 45 %`) on engineering polymers, or `0 %` fan on `PLA`.
-- **Layer-by-layer volumetric flow curve:** Plots real sliced flow (`mm³/s`) per layer against your `filament_max_volumetric_speed` ceiling and alerts when any layer hits `>= 90 %` of your limit.
+- **Layer-by-layer volumetric flow curve:** Plots real sliced `mm³/s` per layer against your `filament_max_volumetric_speed`, highlighting the exact excess layer span (`+33 %`, layers `18–24`) with one-click copy.
+- **Slot-aware abrasive check:** Flags the exact `CF` / `GF` / `Glow` slot (e.g. `ASA-CF (T1)`) paired with a brass nozzle — and gives a contextual fix guide instead of noisy alerts.
+- **Active-slot filtering (AMS / MMU):** Only checks filament slots actually extruded (`> 0.01 g`), avoiding false ASA chamber alerts when slot 1 is ASA but your part prints PLA in slot 4.
+- **Thermal, PA, fan & layer geometry:** Catches Layer 1 → body jump `>= 15 °C`, layer height `> 75 %` / `> 90 %` of nozzle diameter, `Pressure Advance > 0.12` (direct-drive sanity check), high part fan (`> 45 %`) on engineering polymers, `0 %` fan on `PLA`, cold beds, and undeclared chamber/nozzle fields cleanly separated under **Not set**.
 
 ### 2. Max Flowrate Calibration (`R2`)
-- Recognizes OrcaSlicer's **Max Flowrate** test automatically.
-- Drag the interactive **Caliper (Vernier)** slider to the failure height (`mm`) and get practical **Quality (70 %)** and **Speed (86 %)** volumetric ceilings ready to copy into OrcaSlicer in one click.
+- Auto-detects OrcaSlicer's built-in **Max Flowrate** test.
+- Slide the **Failure height (Caliper)** control to where print defects begin (`mm`) — with an accessible vertical `Fail` marker and hatched fail bars — to get practical **Quality (70 %)** and **Speed (86 %)** caps ready to paste into OrcaSlicer.
 
-### 3. Optional Layer 2: G-code vs. Real Print (`R3`–`R6`)
-- Attach a real print telemetry `.csv` / `.csv.gz` (from **Replix Core** or Klipper logs) in memory (`📈 CSV`) to separate whether your real bottleneck is:
-  - **Heater (`R3`):** Sustained drop `>= 3.0 °C` for `>= 30 s`.
-  - **Nozzle / melt zone (`R4`):** Heater steady & rhythm on target, physical limit reached in hotend.
-  - **Motion / acceleration (`R5`):** Actual print time `> 5 %` slower than G-code plan without pauses.
+### 3. Optional Layer 2: G-code vs. Real Print Telemetry (`R3`–`R6`)
+- *What does "Attach CSV" mean?* It's 100 % optional. If you log real printer temperatures/layers during a print (from **Klipper/Moonraker** or **Replix Core**), attach the `.csv` / `.csv.gz` in memory (`Options → Attach CSV`) to separate whether your bottleneck is:
+  - **Heater (`R3`):** Sustained nozzle drop `>= 3.0 °C` for `>= 30 s`.
+  - **Hotend melt zone (`R4`):** Heater steady (`±3 °C` chart scale, no false sawtooth) and no motion slowdown — physical limit reached in the nozzle.
+  - **Motion / acceleration (`R5`):** Actual print time `> 5 %` slower than G-code plan without pauses (and transparent `actual vs. planned` time when faster than estimated).
   - **Thermal stability & chamber (`R6`):** Oscillation `>= 3.0 °C` or measured chamber below reference.
 
-### 4. Built-in UI & Export Features
-- **6 native themes** (`macOS 27 Glass`, `Windows 11 Fluent 2`, `OrcaSlicer 2.5 Native` × Dark / Light) with **English & Spanish (`EN / ES`)** toggle.
-- **Real local printer image** (reads OrcaSlicer's bundled printer covers) + live **1–16 filament color aura**.
-- **`🖨 PDF` 1-page Letter Pre-flight Sheet:** Clean vector SVG flow chart, 4 KPIs, and physical check table ready to save or print.
-- **`💬 Community` (100 % offline opt-in):** Copy or download an anonymous physics JSON snapshot (zero filenames, zero STLs, zero IPs/secrets) or suggest new parameters to measure.
+### 4. Built for Daily Use Inside OrcaSlicer
+- **Minimalist v0.2 UI (Dark & Light):** Fits cleanly in `1366×780` and compact `1100×660` laptop panes with zero horizontal clipping and zero forced scroll.
+- **6 themes (`Replix`, `Win 11`, `Orca` × Dark/Light)** + instant **`EN / ES`** switch under **Options**.
+- **1-page Letter PDF (`PDF`):** Clean vector SVG chart + physical check table ready to save or print.
+- **One-click `Community` footer:** Access `@3dreplix`, `benjamin@3dreplix.com`, `3dreplix.com`, and offline anonymous JSON feedback in one click.
 
 ---
 
@@ -43,7 +59,7 @@ Most slicer tools either guess with AI chatbots or wait until a print fails on c
 | Guarantee | How Replix Check enforces it |
 |---|---|
 | **Zero internet access** | No `urllib`, `http`, `requests`, or `socket` calls anywhere. Zero external CDNs. |
-| **Zero permission popups** | Uses only `orca.host.preset_bundle()`, Orca's `resources/profiles` covers, the pre-approved `Slicing pipeline` hook, and browser `<input type="file">` in memory. Never scans `%TEMP%`. |
+| **Zero permission popups** | Uses only `orca.host.preset_bundle()`, Orca's local `resources/profiles` covers, the pre-approved `Slicing pipeline` hook, and in-memory `<input type="file">`. Never scans `%TEMP%`. |
 | **Strictly read-only** | Never modifies `.gcode`, never writes files, never sends commands to printers. |
 | **Zero third-party packages** | `dependencies = []` — 100 % Python standard library, single readable `.py` file (`dist/replix_check_orca.py`), no `exec`/`eval`/`subprocess`. |
 
@@ -57,18 +73,18 @@ Most slicer tools either guess with AI chatbots or wait until a print fails on c
 3. Open the new **`Replix Check`** tab next to `Project`.
 
 ### Option B — Local Manual Install
-1. Download `dist/replix_check_orca.py` and `dist/icon.png` from Releases.
-2. Copy both files into your OrcaSlicer plugin folder:
+1. Download `replix_check_any.py` (or `dist/replix_check_orca.py`) and `icon.png` from Releases.
+2. Copy into your OrcaSlicer plugin folder (or use `File → Plugins → Install local plugin`):
    - **Windows:** `%APPDATA%\OrcaSlicer\orca_plugins\replix_check\`
    - **macOS:** `~/Library/Application Support/OrcaSlicer/orca_plugins/replix_check/`
    - **Linux:** `~/.config/OrcaSlicer/orca_plugins/replix_check/`
-3. Restart OrcaSlicer and enable **Replix Check** in **`File → Plugins`**.
+3. Restart OrcaSlicer and enable **Replix Check**.
 
 ### Optional One-Time Setup for Automatic Slicing (Zero Popups)
 To inspect every `Slice plate` automatically without opening files manually:
 > **`Process` (toggle Advanced ON) → `Others` → `Slicing pipeline` → select `Replix Check (Auto Pre-flight)`**
 
-*(You can also open any `.gcode` directly from the **`📄 G-code`** button inside the tab at any time.)*
+*(You can also open any `.gcode` directly from the **`Open G-code`** button inside the tab at any time.)*
 
 ---
 
@@ -111,12 +127,12 @@ python scripts/empaquetar_plugin_orca.py
 
 ## Resumen en Español (México)
 
-**Replix Check** es el plugin abierto y de **sólo lectura** de **Replix Core** (**3DREPLIX®**, Cuautitlán Izcalli, México) para **OrcaSlicer 2.5+**:
+**Replix Check v0.2** es el plugin gratuito, abierto y de **sólo lectura** de **Replix Core** (**3DREPLIX®**, Cuautitlán Izcalli, México) para **OrcaSlicer 2.5+**:
 - **Cero popups y `Low risk`:** 100 % biblioteca estándar de Python, sin internet, sin modificar tu G-code ni mandar órdenes a la impresora.
-- **Pre-vuelo físico (`R1.1`–`R1.8`):** detecta boquilla de latón con fibra/Glow, altura de capa excesiva, salto térmico Capa 1 → cuerpo, `Pressure Advance` alto, ventilador incompatible con ASA/ABS/PLA, cámara faltante (sólo en los slots realmente usados) y gráfica real de flujo volumétrico capa por capa contra el límite de tu perfil.
-- **Calibración de Flujo Máximo (`R2`):** desliza el Vernier a la altura de falla y obtén techos de **Calidad (70 %)** y **Velocidad (86 %)** listos para copiar a OrcaSlicer.
-- **G-code vs. Impresión real (`R3`–`R6`, opcional con CSV):** cruza tu G-code contra telemetría real para separar si limita el calentador, la boquilla o los ejes.
-- **Incluye `🖨 PDF` (Mini Ficha Carta de 1 hoja), 6 temas (macOS, Win 11, Orca), `EN/ES` y panel `💬 Comunidad` offline.**
+- **Pre-vuelo físico (`R1.1`–`R1.8`):** detecta boquilla de latón con filamento abrasivo exacto (por slot), altura de capa excesiva, salto térmico Capa 1 → cuerpo, `Pressure Advance` alto, ventilador incompatible con ASA/ABS/PLA, cámara faltante (sólo en los slots usados) y gráfica real de flujo volumétrico capa por capa con zona exacta de exceso.
+- **Calibración Max Flowrate (`R2`):** desliza el Vernier a la altura de falla y obtén techos de **Calidad (70 %)** y **Velocidad (86 %)** con marcador accesible de corte.
+- **Capa 2 opcional con CSV (`R3`–`R6`):** cruza tu G-code contra telemetría real para separar calentador, boquilla o ejes.
+- **¡Queremos leer tu opinión!** Déjanos un comentario en OrcaCloud o un Issue en GitHub con tu impresora, material y qué revisión física te gustaría ver en `v0.3`.
 
 ### Contacto y Comunidad
 - **Instagram:** `@3dreplix`

@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 from replix_check.diagnostico_cuello import diagnosticar
-from replix_check.laminadores.base import ocultar_ajustes_sensibles
+from replix_check.laminadores.base import leer_metadatos_lineas, ocultar_ajustes_sensibles
 
 
 def _analisis_base(**extra):
@@ -56,6 +56,34 @@ class TestReglasDiagnostico(unittest.TestCase):
         self.assertEqual(res["semaforo_prevuelo"]["color"], "ROJO")
         codigos = [a["codigo"] for a in res["semaforo_prevuelo"]["avisos"]]
         self.assertIn("BOQUILLA_LATON_ABRASIVO", codigos)
+
+    def test_abrasivo_multimaterial_identifica_solo_culpables_y_slots(self):
+        for separador in (" + ", ",", ";"):
+            with self.subTest(separador=separador):
+                an = _analisis_base()
+                an["meta"]["material_perfil"] = separador.join(["PLA", "ASA-CF", "PETG", "TPU"])
+                res = diagnosticar(an, hardware={"boquilla_material": "latón"})
+                self.assertEqual(res["contexto"]["materiales_abrasivos"], ["ASA-CF"])
+                self.assertEqual(res["contexto"]["slots_abrasivos"], [{"slot": 2, "material": "ASA-CF"}])
+                aviso = res["semaforo_prevuelo"]["avisos"][0]
+                self.assertEqual(aviso["codigo"], "BOQUILLA_LATON_ABRASIVO")
+                self.assertEqual(aviso["titulo"], "Boquilla de latón incompatible con ASA-CF")
+                self.assertIn("ASA-CF (T2)", aviso["detalle"])
+                self.assertNotIn("PLA", aviso["detalle"])
+
+    def test_slots_reales_repetidos_e_inactivos(self):
+        an = _analisis_base()
+        an["meta"] = leer_metadatos_lineas([
+            "; filament_type = PA-CF;PLA;PLA;PLA;PETG-GF",
+            "; filament_settings_id = PA-CF;PLA;PLA Glow;PLA;PETG-GF",
+            "; filament used [g] = 0,1,2,0,3",
+        ])
+        res = diagnosticar(an, hardware={"boquilla_material": "brass"})
+        self.assertEqual(res["contexto"]["materiales_abrasivos"], ["PLA Glow", "PETG-GF"])
+        self.assertEqual([s["slot"] for s in res["contexto"]["slots_abrasivos"]], [3, 5])
+        an["meta"]["slots_usados"] = [1, 3]
+        limpio = diagnosticar(an, hardware={"boquilla_material": "brass"})
+        self.assertFalse(limpio["contexto"]["abrasivo_detectado"])
 
     def test_r1_capa1_fuera_de_rango_avisa(self):
         an = _analisis_base()
@@ -196,6 +224,92 @@ class TestReglasDiagnostico(unittest.TestCase):
         self.assertIn("PICO_FLUJO_CERCA_TECHO", codigos)
         self.assertEqual(res["grafica_flujo_capas"]["capa_pico_max"], 2)
         self.assertAlmostEqual(res["grafica_flujo_capas"]["pico_max_mm3s"], 21.8, places=1)
+
+    def test_v02_hallazgos_medidos_ordenan_antes_de_faltantes_y_rango_exceso(self):
+        an = _analisis_base()
+        an["prueba_calibracion"] = {"reconocida": False, "tipo": None, "escalones": []}
+        an["meta"]["material_perfil"] = "ASA"
+        an["meta"]["camara_temp_c"] = None
+        an["meta"]["flujo_max_perfil_mm3s"] = 15.0
+        an["capas_plan"] = [
+            {"capa": 1, "z_mm": 0.2, "flujo_pico_mm3s": 8.0},
+            {"capa": 2, "z_mm": 0.4, "flujo_pico_mm3s": 12.5},
+            {"capa": 3, "z_mm": 0.6, "flujo_pico_mm3s": 16.4},
+            {"capa": 4, "z_mm": 0.8, "flujo_pico_mm3s": 21.2},
+            {"capa": 5, "z_mm": 1.0, "flujo_pico_mm3s": 18.0},
+            {"capa": 6, "z_mm": 1.2, "flujo_pico_mm3s": 15.5},
+            {"capa": 7, "z_mm": 1.4, "flujo_pico_mm3s": 11.0},
+        ]
+        res = diagnosticar(an)
+        avisos = res["semaforo_prevuelo"]["avisos"]
+        codigos = [a["codigo"] for a in avisos]
+        self.assertIn("PICO_FLUJO_CERCA_TECHO", codigos)
+        self.assertIn("CAMARA_NO_DEFINIDA", codigos)
+        # El hallazgo físico medido debe priorizarse siempre antes que el faltante opcional
+        self.assertLess(codigos.index("PICO_FLUJO_CERCA_TECHO"), codigos.index("CAMARA_NO_DEFINIDA"))
+        self.assertEqual(avisos[codigos.index("PICO_FLUJO_CERCA_TECHO")]["categoria"], "HALLAZGO")
+        self.assertEqual(avisos[codigos.index("CAMARA_NO_DEFINIDA")]["categoria"], "FALTANTE")
+        # Rango exacto de capas en exceso
+        g = res["grafica_flujo_capas"]
+        self.assertEqual(g["capas_exceso_inicio"], 3)
+        self.assertEqual(g["capas_exceso_fin"], 6)
+        self.assertEqual(g["capas_exceso_total"], 4)
+        self.assertGreater(g["exceso_pct"], 40.0)
+        # Plurales naturales (nunca 'aviso(s)')
+        self.assertNotIn("aviso(s)", res["componentes"]["entorno"]["etiqueta"])
+
+    def test_v02_solo_perfil_es_honesto_y_sin_boquilla_dice_sin_material(self):
+        an = _analisis_base()
+        an["prueba_calibracion"] = {"reconocida": False, "tipo": None, "escalones": []}
+        an["meta"]["solo_perfil"] = True
+        an["meta"]["material_perfil"] = "ASA"
+        an["meta"]["camara_temp_c"] = None
+        an["capas_plan"] = []
+        an["total_capas_gcode"] = 0
+        res = diagnosticar(an, hardware={"boquilla_material": ""})
+        self.assertTrue(res["contexto"]["solo_perfil"])
+        self.assertIn("Perfil activo", res["cuello_botella"]["titulo"])
+        self.assertNotIn("se evaluó el G-code", res["cuello_botella"]["resumen"])
+        self.assertEqual(res["componentes"]["boquilla"]["etiqueta"], "Sin material")
+        self.assertEqual(res["componentes"]["entorno"]["etiqueta"], "1 aviso")
+
+    def test_v02_r5_ritmo_mas_rapido_que_plan_es_transparente(self):
+        an = _analisis_base(duracion_planeada_s=1200.0)
+        tel = {
+            "disponible": True,
+            "session_id": "TEST_FAST_01",
+            "duracion_activa_s": 800.0,  # plan/real = 150 % (> 120 %)
+            "tuvo_pausa": False,
+            "caida_termica_sostenida": False,
+            "boquilla_cuerpo_min_c": 259.6,
+            "boquilla_cuerpo_max_c": 260.4,
+            "boquilla_desvio_p95_c": 0.4,
+            "serie_capas": [],
+        }
+        res = diagnosticar(an, telemetria=tel)
+        rit = res["componentes"]["ritmo"]
+        self.assertEqual(rit["estado"], "OK")
+        self.assertIn("150", rit["valor"])
+        self.assertIn("plan/real", rit["detalle"])
+        self.assertIn("más rápido", rit["detalle"])
+        self.assertEqual(rit["etiqueta"], "Más rápido que plan")
+        self.assertEqual(rit["valor"], "150 % del plan")
+        self.assertIn("800 s reales vs. 1200 s planeados", rit["detalle"])
+
+    def test_ritmo_rapido_en_fusion_no_se_satura_ni_confunde_con_pausa(self):
+        an = _analisis_base(duracion_planeada_s=1445)
+        tel = dict(disponible=True, duracion_activa_s=744, boquilla_cuerpo_min_c=259,
+                   boquilla_cuerpo_max_c=261, boquilla_desvio_p95_c=1)
+        res = diagnosticar(an, telemetria=tel, medicion={"altura_mm": 9.7})
+        self.assertEqual(res["componentes"]["ritmo"]["valor"], "194 % del plan")
+        resumen = res["cuello_botella"]["resumen"]
+        self.assertIn("sin freno de ejes", resumen)
+        self.assertIn("27.0 mm³/s", resumen)
+        self.assertNotIn("120.0 %", resumen)
+        tel["tuvo_pausa"] = True
+        pausa = diagnosticar(an, telemetria=tel, medicion={"altura_mm": 9.7})
+        self.assertEqual(pausa["componentes"]["ritmo"]["estado"], "NO_EVALUABLE")
+        self.assertNotIn("sin freno de ejes", pausa["cuello_botella"]["resumen"])
 
 
 if __name__ == "__main__":

@@ -355,6 +355,7 @@ def construir_analisis_desde_preset(preset_info: dict[str, Any]) -> tuple[dict[s
 
     meta = {
         "archivo": "Perfil vivo · OrcaSlicer",
+        "solo_perfil": True,
         "sha256_16": "vivo-orca",
         "tamano_bytes": None,
         "laminador": {"nombre": "OrcaSlicer", "version": "2.5+", "firma": "OrcaSlicer Plugin API"},
@@ -375,6 +376,7 @@ def construir_analisis_desde_preset(preset_info: dict[str, Any]) -> tuple[dict[s
         "flujo_ratio": primer_numero(ajustes.get("filament_flow_ratio")),
         "diametro_filamento_mm": primer_numero(ajustes.get("filament_diameter")) or 1.75,
         "material_perfil": material or "No declarado",
+        "materiales_por_slot": limpiar_texto_valor(ajustes.get("filament_type")),
         "nombre_perfil_filamento": limpiar_texto_valor(ajustes.get("filament_settings_id")),
         "nombre_perfil_proceso": limpiar_texto_valor(ajustes.get("print_settings_id")),
         "modelo_impresora_gcode": modelo_raw,

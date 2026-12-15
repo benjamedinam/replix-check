@@ -307,6 +307,7 @@ def leer_metadatos_lineas(
         "filamento_estimado_g": gramos_est,
         "filamentos_usados_g": gramos_por_slot,
         "slots_usados": slots_usados,
+        "materiales_por_slot": limpiar_texto_valor(ajustes_seguros.get("filament_type")),
         "boquilla_diametro_mm": primer_numero(ajustes_seguros.get("nozzle_diameter")),
         "altura_capa_mm": primer_numero(ajustes_seguros.get("layer_height")),
         "altura_primera_capa_mm": primer_numero(

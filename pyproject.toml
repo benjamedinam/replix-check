@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "replix-check"
-version = "0.1.0"
+version = "0.2.0"
 description = "Read-only 3D print pre-flight & volumetric flow bottleneck diagnostics for OrcaSlicer 2.5+ (zero fabricated data, zero network). Part of Replix Core by 3DREPLIX."
 readme = "README.md"
 requires-python = ">=3.10"
