@@ -23,6 +23,7 @@ from replix_check.laminadores.base import (
     primer_numero,
 )
 from replix_check.laminadores import orca_pruebas
+from replix_check.laminadores.traslados import revisar_traslados_por_objeto
 
 _RE_MOV = re.compile(r"([XYZEF])(-?\d*\.?\d+)")
 _RE_BOQUILLA = re.compile(r"^(M104|M109)\b.*?S(\d+(?:\.\d+)?)")
@@ -207,10 +208,20 @@ def _analizar_plan_desde_lineas(
 
 
 def analizar_gcode_orca(ruta: str | Path) -> dict[str, Any]:
-    """Analiza un G-code de OrcaSlicer en disco y devuelve metadatos, prueba detectada y plan físico."""
+    """Analiza un G-code de OrcaSlicer en disco y devuelve metadatos, prueba detectada, traslados y plan físico."""
     meta = leer_metadatos_gcode(ruta)
     prueba = orca_pruebas.reconocer_archivo(str(ruta))
-    return _analizar_plan_desde_lineas(abrir_lineas_gcode(ruta), meta, prueba)
+    res = _analizar_plan_desde_lineas(abrir_lineas_gcode(ruta), meta, prueba)
+    if meta.get("secuencia_impresion") == "by object":
+        res["traslados"] = revisar_traslados_por_objeto(abrir_lineas_gcode(ruta))
+    else:
+        res["traslados"] = {
+            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "estado": "SIN_RIESGO",
+        }
+    return res
 
 
 def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dict[str, Any]:
@@ -221,4 +232,14 @@ def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dic
     lineas = texto.splitlines(keepends=True)
     meta = leer_metadatos_lineas(lineas, nombre=nombre, tamano_bytes=len(datos), sha256_16=sha16)
     prueba = orca_pruebas.reconocer(lineas)
-    return _analizar_plan_desde_lineas(lineas, meta, prueba)
+    res = _analizar_plan_desde_lineas(lineas, meta, prueba)
+    if meta.get("secuencia_impresion") == "by object":
+        res["traslados"] = revisar_traslados_por_objeto(lineas)
+    else:
+        res["traslados"] = {
+            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "estado": "SIN_RIESGO",
+        }
+    return res

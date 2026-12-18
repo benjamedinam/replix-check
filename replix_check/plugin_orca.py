@@ -133,6 +133,10 @@ class _EstadoCompartido:
                 hw.pop("colores_filamento", None)
             if (analisis.get("meta") or {}).get("material_perfil"):
                 hw.pop("material", None)
+            sha_prev = ((self.ultimo_analisis or {}).get("meta") or {}).get("sha256_16")
+            sha_nuevo = (analisis.get("meta") or {}).get("sha256_16")
+            if sha_prev is None or sha_nuevo is None or sha_prev != sha_nuevo:
+                self.ultima_telemetria = None
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
             self.ultimo_analisis = analisis
             self.ultimo_hardware = hw
@@ -159,7 +163,7 @@ class _EstadoCompartido:
             self.version += 1
             archivo_csv = telemetria.get("archivo") or "CSV"
             if telemetria.get("disponible"):
-                self.fuente = f"Capa 2 · CSV: {archivo_csv}"
+                self.fuente = f"CSV: {archivo_csv}"
             else:
                 self.fuente = f"CSV sin filas activas: {archivo_csv}"
             return res, self.version, self.fuente

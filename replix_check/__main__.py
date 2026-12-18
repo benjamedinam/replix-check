@@ -19,28 +19,28 @@ from replix_check.telemetria_csv import leer_telemetria_csv
 def construir_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="replix-check",
-        description="Replix Check v0.1 — Diagnóstico abierto de impresoras 3D basado en datos medidos (sólo lectura).",
+        description="Replix Check: read-only G-code pre-flight, Max Flowrate caliper, and telemetry comparison for OrcaSlicer.",
     )
     p.add_argument("--version", action="version", version=f"replix-check {__version__}")
-    p.add_argument("--gcode", help="Ruta al archivo .gcode o .gcode.gz de OrcaSlicer.")
-    p.add_argument("--orca", action="store_true", help="Modo script de posprocesado de OrcaSlicer (toma el último argumento como .gcode, sólo lectura).")
-    p.add_argument("--csv", help="Ruta opcional al CSV / CSV.GZ de telemetría real (Capa 2).")
-    p.add_argument("--altura-mm", type=float, default=None, help="Altura en mm medida con vernier donde empezó la falla (pruebas de flujo máximo).")
-    p.add_argument("--tope-sano", type=float, default=None, help="Tope sano en mm³/s si ya se conoce (alternativo a --altura-mm).")
-    p.add_argument("--flujo-perfil", type=float, default=None, help="Flujo pico en mm³/s de tu perfil normal para comparar contra el tope.")
-    p.add_argument("--impresora", default=None, help="Nombre declarado de la impresora (ej. 'Elegoo CC2').")
-    p.add_argument("--boquilla-mm", type=float, default=None, help="Diámetro de boquilla declarado (ej. 0.4).")
-    p.add_argument("--boquilla-material", default=None, help="Material de boquilla declarado (laton | acero_endurecido | alto_flujo).")
-    p.add_argument("--material", default=None, help="Filamento declarado (ej. 'Polymaker PolyLite ASA').")
-    p.add_argument("--temp-min", type=float, default=None, help="Temperatura mínima recomendada por fabricante (°C).")
-    p.add_argument("--temp-max", type=float, default=None, help="Temperatura máxima recomendada por fabricante (°C).")
-    p.add_argument("--colores", default=None, help="Colores hex opcionales separados por coma (1 a 16, ej. '#000000,#EC0000,#38BDF8').")
-    p.add_argument("--imagen-impresora", default=None, help="Ruta opcional a PNG/SVG de la impresora (si no se da, busca en OrcaSlicer local).")
-    p.add_argument("--tema", default="win11-dark", choices=("win11-dark", "win11-light", "macos27-dark", "macos27-light", "orca-dark", "orca-light"), help="Tema inicial del reporte HTML.")
-    p.add_argument("--salida", default=None, help="Ruta del archivo HTML de salida.")
-    p.add_argument("--json", dest="salida_json", default=None, help="Ruta opcional para guardar resultado.json.")
-    p.add_argument("--abrir", action="store_true", help="Abrir el reporte HTML en el navegador al terminar.")
-    p.add_argument("posicion", nargs="*", help="Ruta de G-code cuando OrcaSlicer invoca el script de posprocesado.")
+    p.add_argument("--gcode", help="Path to an OrcaSlicer .gcode or .gcode.gz file.")
+    p.add_argument("--orca", action="store_true", help="OrcaSlicer post-processing mode (reads the last positional argument as .gcode, read-only).")
+    p.add_argument("--csv", help="Optional path to a real printer telemetry .csv or .csv.gz file.")
+    p.add_argument("--height-mm", "--altura-mm", dest="altura_mm", type=float, default=None, help="Caliper-measured failure height in mm for Max Flowrate prints.")
+    p.add_argument("--clean-ceiling", "--tope-sano", dest="tope_sano", type=float, default=None, help="Known clean volumetric ceiling in mm³/s (alternative to --height-mm).")
+    p.add_argument("--profile-flow", "--flujo-perfil", dest="flujo_perfil", type=float, default=None, help="Normal profile max_volumetric_speed in mm³/s for reference.")
+    p.add_argument("--printer", "--impresora", dest="impresora", default=None, help="Declared printer name (e.g. 'Elegoo Centauri Carbon 2').")
+    p.add_argument("--nozzle-mm", "--boquilla-mm", dest="boquilla_mm", type=float, default=None, help="Declared nozzle diameter in mm (e.g. 0.4).")
+    p.add_argument("--nozzle-material", "--boquilla-material", dest="boquilla_material", default=None, help="Declared nozzle material (brass | hardened_steel | high_flow).")
+    p.add_argument("--material", default=None, help="Declared filament name (e.g. 'Polymaker PolyLite ASA').")
+    p.add_argument("--temp-min", type=float, default=None, help="Filament manufacturer minimum nozzle temperature (°C).")
+    p.add_argument("--temp-max", type=float, default=None, help="Filament manufacturer maximum nozzle temperature (°C).")
+    p.add_argument("--colors", "--colores", dest="colores", default=None, help="Optional comma-separated hex filament colors (1 to 16).")
+    p.add_argument("--printer-image", "--imagen-impresora", dest="imagen_impresora", default=None, help="Optional path to printer PNG/SVG.")
+    p.add_argument("--theme", "--tema", dest="tema", default="macos27-dark", choices=("win11-dark", "win11-light", "macos27-dark", "macos27-light", "orca-dark", "orca-light"), help="Initial HTML report theme.")
+    p.add_argument("--output", "--salida", dest="salida", default=None, help="Output HTML file path.")
+    p.add_argument("--json", dest="salida_json", default=None, help="Optional path to save resultado.json.")
+    p.add_argument("--open", "--abrir", dest="abrir", action="store_true", help="Open the HTML report in the default browser.")
+    p.add_argument("posicion", nargs="*", help="G-code path when invoked from OrcaSlicer post-processing.")
     return p
 
 

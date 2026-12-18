@@ -19,6 +19,7 @@ SALIDA_DEFECTO = RAIZ / "dist" / "replix_check_orca.py"
 MODULOS_EN_ORDEN = (
     "laminadores/base.py",
     "laminadores/orca_pruebas.py",
+    "laminadores/traslados.py",
     "laminadores/orca.py",
     "telemetria_csv.py",
     "imagenes_impresora.py",
@@ -66,7 +67,7 @@ def construir_plugin_unico(ruta_salida: Path = SALIDA_DEFECTO) -> Path:
 # [tool.orcaslicer.plugin]
 # id = "replix-check"
 # name = "Replix Check"
-# description = "Read-only print pre-flight & volumetric flow bottleneck diagnostics inside OrcaSlicer (zero permission popups, live printer & 1-16 filament colours, PA/fan/thermal checks, layer flow curve, 1-page PDF sheet, 6 themes)."
+# description = "Read-only G-code pre-flight (by-object low-clearance travel check, multi-material bed/fan/PA checks), Max Flowrate caliper, and optional printer CSV telemetry comparison inside OrcaSlicer."
 # author = "3DREPLIX"
 # version = "{version}"
 # ///

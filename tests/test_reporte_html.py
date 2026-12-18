@@ -79,8 +79,9 @@ class TestReporteHtml(unittest.TestCase):
         res["cuello_botella"].update(tipo="ZONA_FUSION_BOQUILLA", resumen="Calentador firme y ritmo cumplido (120.0 %).")
         html = generar_reporte_html(res)
         datos = json.loads(html.split("let DATOS = ", 1)[1].split(";\n", 1)[0])
-        self.assertEqual(datos["componentes"]["ritmo"]["valor"], "744 s vs 1445 s")
-        self.assertIn("sin freno de ejes", datos["cuello_botella"]["resumen"])
+        self.assertEqual(datos["componentes"]["ritmo"]["valor"], "744 s vs 1445 s est.")
+        self.assertEqual(datos["componentes"]["ritmo"]["etiqueta"], "Estimación alta")
+        self.assertIn("sin caída térmica", datos["cuello_botella"]["resumen"])
         self.assertNotIn("120.0 %", html)
         self.assertEqual(rit["valor"], "120.0 %")
         rit["detalle"] = "100 s reales contra 120 s planeados."
@@ -106,7 +107,7 @@ class TestReporteHtml(unittest.TestCase):
                       "Ver cómo cambiar boquilla", "How to fix nozzle", "Instala físicamente",
                       "Impresora → Extrusor → Tipo de boquilla → Acero endurecido", 'aria-controls="nozzle-tip"',
                       'for="vernier-sl"', 'setAttribute("aria-pressed"', 'id="fail-stripes"', 'url(#fail-stripes)',
-                      'stroke-dasharray="1 5"', 'class="pl-lbl pl-fail"', 'mm³/s (${objetivo})'):
+                      'stroke-dasharray="1 5"', 'class="pl-lbl pl-fail"', 'mm³/s (${etqCopy})'):
             self.assertIn(texto, html)
         self.assertLess(html.index("if (bloqueo)"), html.index("else if (tieneVernier)"))
         self.assertIn('copyBtn.classList.toggle("hidden", esSoloPerfil', html)
@@ -183,6 +184,14 @@ class TestReporteHtml(unittest.TestCase):
         parte_html = html.split("<script>", 1)[0]
         for emoji in ("🔍", "📊", "🔥", "⚙️", "📄", "🎨", "📖", "🚀", "✅", "⚠️", "🔴", "🟡", "🟢"):
             self.assertNotIn(emoji, parte_html)
+        # v0.2.1: objetivo editable, telemetría separada, holgura con signo y sin frases artificiales
+        self.assertIn('id="pct-margin"', html)
+        self.assertIn('id="sec-telemetry"', html)
+        self.assertIn('match(/(-?[\\d.]+)\\s*mm/)', html)
+        self.assertIn('mm collision', html)
+        self.assertNotIn("Zero fabricated data", html)
+        self.assertNotIn("Honest mechanical limit", html)
+        self.assertNotIn("deterministic physics", html)
 
 
 if __name__ == "__main__":

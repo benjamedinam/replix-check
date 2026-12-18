@@ -1,20 +1,12 @@
-"""Motor puro de diagnóstico de cuellos de botella — Replix Check v0.1.
+"""Motor puro de diagnóstico de pre-vuelo y flujo volumétrico — Replix Check v0.2.1.
 
-Reglas que no cambian:
+Reglas base:
 - Módulo 100 % puro (sin base de datos, sin red, sin dependencias externas).
-- Cero datos inventados: cada dato lleva su origen (`G-CODE`, `MEDIDO`, `DECLARADO`, `DERIVADO`, `NO_EVALUABLE`).
+- Cada dato lleva su origen (`G-CODE`, `MEDIDO`, `DECLARADO`, `DERIVADO`, `NO_EVALUABLE`).
 - No certifica ni garantiza resistencia mecánica de piezas.
-- Techos prácticos iniciales (`DERIVADO`):
-    * Calidad / Fuerza = 70 % del último escalón sano.
-    * Velocidad segura = 86 % (−14 %) del último escalón sano.
-
-Implementa exactamente las 6 reglas v0.1:
-- R1: Pre-vuelo físico (sólo G-code, cualquier impresora).
-- R2: Perfil vs. tope de flujo (G-code + medición física con vernier o referencia).
-- R3: Cuello térmico / calentador (telemetría: caída >= 3.0 °C sostenida >= 30 s).
-- R4: Cuello de zona de fusión / boquilla (vernier + calentador firme + ritmo >= 95 %).
-- R5: Cuello de ritmo / ejes (telemetría: duración real > 5 % más lenta que el plan sin pausas).
-- R6: Estabilidad térmica y entorno (oscilación >= 3.0 °C o cámara fría en ASA/ABS/PA).
+- Puntos de partida editables (`DERIVADO`):
+    * Calidad = 70 % del último escalón sano.
+    * Velocidad = 86 % del último escalón sano.
 """
 
 from __future__ import annotations
@@ -24,7 +16,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
-VERSION_MOTOR = "0.2.0"
+VERSION_MOTOR = "0.2.1"
 
 # Constantes con nombre (alineadas con core/analisis_capas.py y decisiones v0.1)
 FACTOR_CALIDAD = 0.70
@@ -197,9 +189,14 @@ def diagnosticar(
     boquilla_diam = hw.get("boquilla_diametro_mm") or meta.get("boquilla_diametro_mm")
     boquilla_diam_origen = "DECLARADO" if hw.get("boquilla_diametro_mm") else ("G-CODE" if meta.get("boquilla_diametro_mm") else "NO_EVALUABLE")
 
-    boquilla_mat = hw.get("boquilla_material") or None
+    boquilla_mat = hw.get("boquilla_material") or meta.get("boquilla_material_gcode") or None
     material_nombre = hw.get("material") or meta.get("material_perfil") or "No declarado"
     familia_mat = _familia_material(material_nombre) or _familia_material(meta.get("nombre_perfil_filamento"))
+    familias_activas = {
+        _familia_material(m) for m in _separar_filamentos(material_nombre) if _familia_material(m)
+    }
+    if familia_mat:
+        familias_activas.add(familia_mat)
 
     temp_min_ref = hw.get("temp_min_c")
     temp_max_ref = hw.get("temp_max_c")
@@ -215,6 +212,40 @@ def diagnosticar(
         orden = {"VERDE": 0, "AMARILLO": 1, "ROJO": 2}
         if orden.get(nuevo, 0) > orden.get(peor_r1, 0):
             peor_r1 = nuevo
+
+    # R1.0 Traslado bajo entre piezas en impresión secuencial («by object», clase Orca #17990)
+    traslados_info = analisis_gcode.get("traslados") or {}
+    if traslados_info.get("estado") == "RIESGO" and traslados_info.get("traslados_riesgosos"):
+        _subir_color("ROJO")
+        lista_tr = traslados_info["traslados_riesgosos"]
+        peor_h = traslados_info.get("peor_holgura_mm")
+        primero = lista_tr[0]
+        tras_cc = " tras cambio de filamento" if primero.get("cambio_color") else ""
+        n_tr = len(lista_tr)
+        if peor_h is not None and peor_h < 0.0:
+            pref_tr = (
+                f"1 traslado colisiona ({peor_h:.2f} mm) contra una pieza terminada{tras_cc} (línea {primero.get('linea')})."
+                if n_tr == 1
+                else f"{n_tr} traslados colisionan (hasta {peor_h:.2f} mm) contra una pieza terminada{tras_cc} (primera en línea {primero.get('linea')})."
+            )
+            tit_tr = f"Colisión en traslado por objeto ({peor_h:.2f} mm)"
+        elif peor_h is not None:
+            pref_tr = (
+                f"1 traslado pasa a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')})."
+                if n_tr == 1
+                else f"{n_tr} traslados pasan a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (primera en línea {primero.get('linea')})."
+            )
+            tit_tr = f"Traslado bajo por objeto ({peor_h:.2f} mm de holgura)"
+        else:
+            pref_tr = f"{n_tr} traslado(s) cruzan a < 1.0 mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')})."
+            tit_tr = "Traslado bajo entre piezas"
+        avisos_r1.append({
+            "codigo": "TRASLADO_BAJO_POR_OBJETO",
+            "severidad": "ROJO",
+            "titulo": tit_tr,
+            "detalle": pref_tr,
+            "origen": "G-CODE",
+        })
 
     # R1.1 Abrasivo con latón
     por_slot = _abrasivos_por_slot(material_nombre, meta)
@@ -304,22 +335,35 @@ def diagnosticar(
                 "origen": "G-CODE",
             })
 
-    # R1.5 Salto brusco de temperatura entre Capa 1 y cuerpo (>= 15 °C)
-    if t_c1 is not None and t_cuerpo is not None and abs(t_c1 - t_cuerpo) >= 15.0:
+    # R1.4b Conflicto multi-material: PLA en cama >= 75 °C (ej. ASA/ABS + PLA en la misma placa)
+    if "pla" in familias_activas and cama_c is not None and cama_c >= 75.0:
+        _subir_color("AMARILLO")
+        avisos_r1.append({
+            "codigo": "PLA_CAMA_ALTA_MULTIMATERIAL",
+            "severidad": "AMARILLO",
+            "titulo": f"PLA en cama a {cama_c:.0f} °C",
+            "detalle": "Cama ≥ 75 °C ablanda el PLA y eleva el riesgo de atasco o deformación (salvo uso exclusivo como interfaz de soporte).",
+            "origen": "G-CODE",
+        })
+
+    # R1.5 Salto brusco de temperatura entre Capa 1 y cuerpo (>= 20 °C; +5..15 °C es normal)
+    if t_c1 is not None and t_cuerpo is not None and abs(t_c1 - t_cuerpo) >= 20.0:
         _subir_color("AMARILLO")
         avisos_r1.append({
             "codigo": "SALTO_TERMICO_C1_C2",
             "severidad": "AMARILLO",
             "titulo": f"Salto térmico Capa 1 → cuerpo ({t_c1:.0f} → {t_cuerpo:.0f} °C)",
-            "detalle": "Diferencia ≥ 15 °C: las primeras capas del cuerpo se imprimen mientras la boquilla sigue ajustando.",
+            "detalle": "Diferencia ≥ 20 °C: las primeras capas del cuerpo se imprimen mientras la boquilla sigue ajustando.",
             "origen": "G-CODE",
         })
 
-    # R1.6 Pressure Advance extremo (> 0.12 suele ser valor de Bowden puesto por error en directo)
+    # R1.6 Pressure Advance extremo en extrusor directo (se omite si retracción >= 3 mm sugiere Bowden)
     pa_hab_raw = str(meta.get("pa_habilitado") or "").strip().lower()
     pa_activo = pa_hab_raw in ("1", "true", "yes", "on")
     pa_val = meta.get("pa_valor")
-    if pa_activo and pa_val is not None and pa_val > 0.12:
+    retraccion_val = meta.get("retraccion_mm")
+    es_posible_bowden = retraccion_val is not None and retraccion_val >= 3.0
+    if pa_activo and pa_val is not None and pa_val > 0.12 and not es_posible_bowden:
         _subir_color("AMARILLO")
         avisos_r1.append({
             "codigo": "PA_ALTO_POSIBLE_BOWDEN",
@@ -329,18 +373,28 @@ def diagnosticar(
             "origen": "G-CODE",
         })
 
-    # R1.7 Ventilador de capa vs. polímero (ASA/ABS con ventilador alto o PLA sin ventilador)
+    # R1.7 Ventilador constante vs. polímero (usa fan_min_pct para no confundir con ráfagas en puentes/voladizos)
     fan_min = meta.get("fan_min_pct")
     fan_max = meta.get("fan_max_pct")
-    if familia_mat in MATERIALES_CAMARA and fan_max is not None and fan_max > 45.0:
-        _subir_color("AMARILLO")
-        avisos_r1.append({
-            "codigo": "VENTILADOR_ALTO_TECNICO",
-            "severidad": "AMARILLO",
-            "titulo": f"Ventilador hasta {fan_max:.0f} % en {familia_mat.upper()}",
-            "detalle": "Enfriamiento alto en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.",
-            "origen": "G-CODE",
-        })
+    if familia_mat in MATERIALES_CAMARA:
+        if fan_min is not None and fan_min > 35.0:
+            _subir_color("AMARILLO")
+            avisos_r1.append({
+                "codigo": "VENTILADOR_ALTO_TECNICO",
+                "severidad": "AMARILLO",
+                "titulo": f"Ventilador constante en {fan_min:.0f} % para {familia_mat.upper()}",
+                "detalle": "Enfriamiento constante > 35 % en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.",
+                "origen": "G-CODE",
+            })
+        elif fan_min is None and fan_max is not None and fan_max > 55.0:
+            _subir_color("AMARILLO")
+            avisos_r1.append({
+                "codigo": "VENTILADOR_ALTO_TECNICO",
+                "severidad": "AMARILLO",
+                "titulo": f"Ventilador hasta {fan_max:.0f} % en {familia_mat.upper()}",
+                "detalle": "Verifica que este enfriamiento sólo aplique a puentes/voladizos y no a capas normales.",
+                "origen": "G-CODE",
+            })
     elif familia_mat == "pla" and fan_max is not None and fan_max <= 0.0:
         _subir_color("AMARILLO")
         avisos_r1.append({
@@ -351,7 +405,7 @@ def diagnosticar(
             "origen": "G-CODE",
         })
 
-    # R1.8 Pico real de flujo del slice rozando el techo configurado del perfil (>= 90 %)
+    # R1.8 Perfil de flujo del slice: registra capas donde Orca topa velocidad (>= 92 % del límite) sin alarma redundante
     serie_flujo_capas_pre: list[dict[str, Any]] = []
     pico_max_slice = None
     capa_pico_max = None
@@ -366,45 +420,53 @@ def diagnosticar(
                 capa_pico_max = c_idx
 
     flujo_lim_meta = hw.get("flujo_perfil_normal_mm3s") or meta.get("flujo_max_perfil_mm3s")
+    capas_topadas_lista: list[int] = []
     capas_exceso_lista: list[int] = []
     if flujo_lim_meta and flujo_lim_meta > 0:
+        capas_topadas_lista = [
+            int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) >= float(flujo_lim_meta) * 0.92
+        ]
         capas_exceso_lista = [
-            int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) > float(flujo_lim_meta)
+            int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) > float(flujo_lim_meta) * 1.15
         ]
     capas_exceso_inicio = min(capas_exceso_lista) if capas_exceso_lista else None
     capas_exceso_fin = max(capas_exceso_lista) if capas_exceso_lista else None
+    capas_topadas_inicio = min(capas_topadas_lista) if capas_topadas_lista else None
+    capas_topadas_fin = max(capas_topadas_lista) if capas_topadas_lista else None
     exceso_pct = (
         round(((pico_max_slice - flujo_lim_meta) / flujo_lim_meta) * 100.0, 1)
-        if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta)
+        if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta * 1.15)
         else None
     )
 
+    # Sólo alertar si el G-code supera en > 15 % el límite declarado (ej. desajuste multi-slot o posprocesado)
     if not es_prueba_flujo and pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0:
-        pct_pico_lim = (pico_max_slice / flujo_lim_meta) * 100.0
-        if pct_pico_lim >= 90.0:
+        if pico_max_slice > flujo_lim_meta * 1.15:
             _subir_color("AMARILLO")
             avisos_r1.append({
-                "codigo": "PICO_FLUJO_CERCA_TECHO",
+                "codigo": "FLUJO_SOBRE_LIMITE_PERFIL",
                 "severidad": "AMARILLO",
                 "categoria": "HALLAZGO",
-                "titulo": f"Pico de flujo en capa {capa_pico_max}: {pico_max_slice:.1f} / {flujo_lim_meta:.1f} mm³/s ({pct_pico_lim:.0f} %)",
-                "detalle": "Esta pieza roza o supera el techo de flujo de tu perfil; reduce velocidad o verifica con Max Flowrate.",
+                "titulo": f"Flujo en G-code ({pico_max_slice:.1f} mm³/s) supera el límite declarado ({flujo_lim_meta:.1f})",
+                "detalle": "OrcaSlicer normalmente limita el flujo al perfil; revisa el límite por slot activo o scripts de posprocesado.",
                 "origen": "G-CODE",
             })
 
     # Asegurar categoría en cada aviso y ordenar: ROJO > HALLAZGO cuantificado > otros HALLAZGO > FALTANTE
     _prio_codigo = {
-        "BOQUILLA_LATON_ABRASIVO": 0,
-        "CAPA_EXCEDE_BOQUILLA": 1,
-        "CAMA_FRIA_MATERIAL_TECNICO": 2,
-        "PICO_FLUJO_CERCA_TECHO": 3,
-        "BOQUILLA_CAPA1_FUERA_RANGO": 4,
-        "BOQUILLA_CUERPO_FUERA_RANGO": 5,
-        "SALTO_TERMICO_C1_C2": 6,
-        "VENTILADOR_ALTO_TECNICO": 7,
-        "VENTILADOR_APAGADO_PLA": 8,
-        "PA_ALTO_POSIBLE_BOWDEN": 9,
-        "CAPA_ALTA_BOQUILLA": 10,
+        "TRASLADO_BAJO_POR_OBJETO": 0,
+        "BOQUILLA_LATON_ABRASIVO": 1,
+        "CAPA_EXCEDE_BOQUILLA": 2,
+        "CAMA_FRIA_MATERIAL_TECNICO": 3,
+        "PLA_CAMA_ALTA_MULTIMATERIAL": 4,
+        "FLUJO_SOBRE_LIMITE_PERFIL": 5,
+        "BOQUILLA_CAPA1_FUERA_RANGO": 6,
+        "BOQUILLA_CUERPO_FUERA_RANGO": 7,
+        "SALTO_TERMICO_C1_C2": 8,
+        "VENTILADOR_ALTO_TECNICO": 9,
+        "VENTILADOR_APAGADO_PLA": 10,
+        "PA_ALTO_POSIBLE_BOWDEN": 11,
+        "CAPA_ALTA_BOQUILLA": 12,
         "CAMARA_NO_DEFINIDA": 50,
     }
     for av in avisos_r1:
@@ -417,10 +479,36 @@ def diagnosticar(
         )
     )
 
+    # Detectar si la impresión en CSV se detuvo antes de completar (respetando estado explícito del CSV)
+    tot_capas_gcode = int(analisis_gcode.get("total_capas_gcode") or 0)
+    capa_max_csv = telemetria.get("capa_max_vista") if tiene_tel else None
+    prog_max_csv = telemetria.get("progreso_max_pct") if tiene_tel else None
+    estado_final_csv = telemetria.get("estado_final_csv") if tiene_tel else None
+    if not tiene_tel:
+        impresion_detenida = False
+    elif estado_final_csv == "CANCELADO":
+        impresion_detenida = True
+    elif estado_final_csv == "COMPLETADO":
+        impresion_detenida = False
+    else:
+        impresion_detenida = bool(
+            (capa_max_csv is not None and tot_capas_gcode > 0 and capa_max_csv < tot_capas_gcode * 0.90)
+            or (prog_max_csv is not None and prog_max_csv < 92.0)
+        )
+
     # ------------------------------------------------------------------
     # R2: PERFIL VS TOPE DE FLUJO + TECHOS CALIDAD (70%) / VELOCIDAD (86%)
     # ------------------------------------------------------------------
     altura_mm = med.get("altura_mm")
+    altura_origen = "DECLARADO" if altura_mm is not None else None
+    altura_detenida_mm = None
+    if es_prueba_flujo and impresion_detenida and capa_max_csv is not None:
+        z_lookup = {int(cp["capa"]): cp.get("z_mm") for cp in (analisis_gcode.get("capas_plan") or []) if cp.get("z_mm")}
+        z_stop = z_lookup.get(int(capa_max_csv))
+        if z_stop is not None and z_stop > 0:
+            # Referencia de última capa vista en CSV: NO inventa falla de flujo sin confirmación con vernier.
+            altura_detenida_mm = round(float(z_stop), 2)
+
     tope_sano = med.get("tope_sano_mm3s")
     falla_flujo = None
     res_altura = None
@@ -491,11 +579,34 @@ def diagnosticar(
     if estado_perfil_flujo != "NO_EVALUABLE" or tope_sano is not None:
         reglas_activas.append("R2")
 
-    # R5: Ritmo / Ejes
+    # R5: Ritmo / Ejes (distingue impresión detenida antes vs estimación alta del laminador)
     if tiene_tel:
         dur_real = telemetria.get("duracion_activa_s")
         dur_plan = analisis_gcode.get("duracion_planeada_s")
-        if dur_real and dur_plan and dur_real > 0 and dur_plan > 0 and not telemetria.get("tuvo_pausa"):
+        if impresion_detenida:
+            val_det = (
+                f"Capa {capa_max_csv}/{tot_capas_gcode}"
+                if (capa_max_csv is not None and tot_capas_gcode > 0)
+                else (f"{prog_max_csv:.0f} %" if prog_max_csv is not None else "Incompleta")
+            )
+            dur_nota = (
+                f" ({dur_real:.0f} s reales vs. {dur_plan:.0f} s est.)"
+                if (dur_real and dur_plan)
+                else ""
+            )
+            z_nota = (
+                f" Última capa en Z ≈ {altura_detenida_mm:.1f} mm; confirma la altura de falla con el vernier."
+                if altura_detenida_mm is not None
+                else ""
+            )
+            nodo_ritmo = {
+                "estado": "INFO",
+                "etiqueta": "Detenida antes",
+                "valor": val_det,
+                "detalle": f"La sesión terminó antes de la última capa{dur_nota}; el tiempo total no se compara.{z_nota}",
+                "origen": "MEDIDO",
+            }
+        elif dur_real and dur_plan and dur_real > 0 and dur_plan > 0 and not telemetria.get("tuvo_pausa"):
             # razón = plan / real (1.0 = exacto; < 0.95 = real tardó > 5 % más)
             razon_cruda = dur_plan / dur_real
             razon_ritmo = round(razon_cruda, 3)
@@ -511,13 +622,18 @@ def diagnosticar(
                     "origen": "MEDIDO",
                 }
             elif razon_cruda > 1.2:
+                capas_pref = (
+                    f"Última capa en CSV: {capa_max_csv}/{tot_capas_gcode}. "
+                    if (capa_max_csv and tot_capas_gcode)
+                    else ""
+                )
                 nodo_ritmo = {
-                    "estado": "OK",
-                    "etiqueta": "Más rápido que plan",
-                    "valor": f"{pct_real:.0f} % del plan",
+                    "estado": "INFO",
+                    "etiqueta": "Estimación alta",
+                    "valor": f"{dur_real:.0f} s vs {dur_plan:.0f} s est.",
                     "detalle": (
-                        f"{dur_real:.0f} s reales vs. {dur_plan:.0f} s planeados (plan/real = {pct_real:.0f} %). "
-                        "Terminó más rápido de lo estimado, sin cuello cinemático."
+                        f"{capas_pref}Tiempo activo {dur_real:.0f} s frente a {dur_plan:.0f} s estimados por el laminador; "
+                        "revisa aceleración/jerk declarados en el perfil."
                     ),
                     "origen": "MEDIDO",
                 }
@@ -543,8 +659,9 @@ def diagnosticar(
         peor_delta = float(telemetria.get("caida_peor_delta_c") or 0.0)
         b_min = telemetria.get("boquilla_cuerpo_min_c")
         b_max = telemetria.get("boquilla_cuerpo_max_c")
+        desv_real_max = telemetria.get("boquilla_desvio_max_c")
         desv_p95 = telemetria.get("boquilla_desvio_p95_c")
-        desv_max = desv_p95 if desv_p95 is not None else telemetria.get("boquilla_desvio_max_c")
+        desv_max = desv_real_max if desv_real_max is not None else desv_p95
 
         if caida_sost:
             reglas_activas.append("R3")
@@ -574,12 +691,20 @@ def diagnosticar(
                 "detalle": "Oscilación térmica ≥ 3 °C fuera de rampa; revisar PID o corrientes de aire.",
                 "origen": "MEDIDO",
             }
-        elif b_min is not None and b_max is not None:
+        elif b_min is not None and b_max is not None and desv_max is not None:
             nodo_calentador = {
                 "estado": "OK",
                 "etiqueta": "Firme",
                 "valor": f"{b_min:.0f}–{b_max:.0f} °C",
                 "detalle": f"Desvío máximo {desv_max:.1f} °C contra objetivo.",
+                "origen": "MEDIDO",
+            }
+        elif b_min is not None and b_max is not None:
+            nodo_calentador = {
+                "estado": "NO_EVALUABLE",
+                "etiqueta": "En transición",
+                "valor": f"{b_min:.0f}–{b_max:.0f} °C",
+                "detalle": "Todas las muestras ocurrieron durante un cambio de temperatura objetivo; faltan lecturas estables.",
                 "origen": "MEDIDO",
             }
 
@@ -593,7 +718,7 @@ def diagnosticar(
                 "severidad": "AMARILLO",
                 "categoria": "HALLAZGO",
                 "titulo": f"Cámara medida {cam_med:.0f} °C (ref. {familia_mat.upper()} ≥ {cam_ref:.0f} °C)",
-                "detalle": "Límite mecánico honesto: las propiedades de hoja técnica suelen requerir cámara caliente.",
+                "detalle": "Cámara bajo referencia: la adhesión entre capas puede quedar por debajo de la hoja técnica.",
                 "origen": "MEDIDO",
             })
             if peor_r1 == "VERDE":
@@ -628,15 +753,14 @@ def diagnosticar(
     elif tope_sano is not None and tiene_tel and nodo_calentador["estado"] == "OK" and (razon_ritmo is None or razon_ritmo >= UMBRAL_RITMO_MIN):
         reglas_activas.append("R4")
         etq_mat = "acero endurecido" if _es_acero_endurecido(boquilla_mat) else (boquilla_mat or "boquilla actual")
-        ejes = " y sin freno de ejes" if razon_ritmo is not None else ""
         evidencia = f"La falla en {falla_flujo:.1f} mm³/s" if falla_flujo is not None else "El tope medido"
         cuello = {
             "tipo": "ZONA_FUSION_BOQUILLA",
             "regla": "R4",
             "severidad": "AMARILLO",
-            "titulo": f"Límite de fusión en {etq_mat} ({tope_sano:.1f} mm³/s)",
-            "resumen": f"Calentador firme ({nodo_calentador['valor']}){ejes}. {evidencia} apunta a la zona de fusión.",
-            "accion": f"Usa {flujo_calidad:.1f} mm³/s para Calidad o {flujo_velocidad:.1f} mm³/s para Velocidad en OrcaSlicer.",
+            "titulo": f"Posible límite de fusión / extrusor ({tope_sano:.1f} mm³/s)",
+            "resumen": f"Sin caída térmica sostenida en calentador ({nodo_calentador['valor']}). {evidencia} apunta a zona de fusión o patinamiento de extrusor en {etq_mat}.",
+            "accion": f"Punto de partida sugerido: {flujo_calidad:.1f} mm³/s (70 %) o {flujo_velocidad:.1f} mm³/s (86 %) en OrcaSlicer (objetivo ajustable).",
         }
         nodo_boquilla = {
             "estado": "AVISO",
@@ -680,12 +804,14 @@ def diagnosticar(
         }
     else:
         _acciones_r1 = {
+            "TRASLADO_BAJO_POR_OBJETO": "Sube Z-hop (> 1.0 mm) o revisa el orden de impresión por objeto antes de enviar a impresora.",
             "BOQUILLA_LATON_ABRASIVO": "Cambia a boquilla de acero endurecido en tu impresora y perfil antes de imprimir.",
             "CAPA_EXCEDE_BOQUILLA": "Baja la altura de capa a ≤ 75 % del diámetro de la boquilla.",
             "CAMA_FRIA_MATERIAL_TECNICO": "Sube la temperatura de cama según la hoja técnica del polímero.",
-            "PICO_FLUJO_CERCA_TECHO": "Reduce la velocidad en esas capas o verifica el límite con Max Flowrate.",
-            "SALTO_TERMICO_C1_C2": "Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 15 °C).",
-            "VENTILADOR_ALTO_TECNICO": "Baja el ventilador de capa a ≤ 45 % para reducir warping y mejorar unión.",
+            "PLA_CAMA_ALTA_MULTIMATERIAL": "Confirma si el PLA sólo se usa como interfaz de soporte o baja la cama para evitar atasco.",
+            "FLUJO_SOBRE_LIMITE_PERFIL": "Revisa el límite volumétrico de cada slot activo o scripts de posprocesado.",
+            "SALTO_TERMICO_C1_C2": "Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 20 °C).",
+            "VENTILADOR_ALTO_TECNICO": "Baja el ventilador constante de capa a ≤ 35 % para reducir warping y mejorar unión.",
             "VENTILADOR_APAGADO_PLA": "Activa el ventilador de capa en PLA para evitar voladizos deformados.",
             "PA_ALTO_POSIBLE_BOWDEN": "Confirma si usas extrusor directo; en directo el PA suele estar entre 0.02 y 0.08.",
             "CAMARA_NO_DEFINIDA": "Declara temperatura de cámara o precalienta el recinto para minimizar warping.",
@@ -756,13 +882,17 @@ def diagnosticar(
     }
 
     limites = [
-        "Replix Check mide y diagnostica el proceso; no certifica ni garantiza resistencia mecánica de piezas.",
-        "Los techos de Calidad (70 %) y Velocidad (86 %) son reglas prácticas iniciales (origen: DERIVADO).",
+        "Replix Check analiza el G-code y la telemetría adjunta; no certifica ni garantiza resistencia mecánica.",
+        "Los porcentajes de Calidad (70 %) y Velocidad (86 %) son puntos de partida editables.",
     ]
     if not tiene_tel:
-        limites.append("Evaluado en Capa 1 (sólo G-code): sin telemetría térmica ni de ritmo en vivo.")
+        limites.append("Evaluado sólo con G-code (sin CSV de telemetría térmica ni de tiempos reales).")
     if altura_mm is not None:
         limites.append("La altura de falla proviene de medición declarada por el operador (vernier/inspección visual).")
+    elif altura_detenida_mm is not None:
+        limites.append(
+            f"La sesión se detuvo cerca de Z={altura_detenida_mm:.1f} mm; confirma con vernier dónde empezaron los defectos antes de fijar un tope."
+        )
 
     # Serie de flujo por capa del G-code laminado (ya calculada en R1.8)
     serie_flujo_capas = serie_flujo_capas_pre
@@ -838,6 +968,8 @@ def diagnosticar(
             "tope_sano_mm3s": tope_sano,
             "falla_mm3s": falla_flujo,
             "altura_vernier_mm": altura_mm,
+            "altura_detenida_mm": altura_detenida_mm,
+            "altura_origen": altura_origen,
             "calidad_mm3s": flujo_calidad,
             "velocidad_mm3s": flujo_velocidad,
             "perfil_actual_mm3s": flujo_perfil_ref,
@@ -868,6 +1000,9 @@ def diagnosticar(
             "pico_p98_mm3s": analisis_gcode.get("flujo_pico_p98_mm3s"),
             "pico_max_mm3s": round(pico_max_slice, 2) if pico_max_slice is not None else None,
             "capa_pico_max": capa_pico_max,
+            "capas_topadas_inicio": capas_topadas_inicio,
+            "capas_topadas_fin": capas_topadas_fin,
+            "capas_topadas_total": len(capas_topadas_lista),
             "capas_exceso_inicio": capas_exceso_inicio,
             "capas_exceso_fin": capas_exceso_fin,
             "capas_exceso_total": len(capas_exceso_lista),

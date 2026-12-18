@@ -16,8 +16,17 @@ from pathlib import Path
 from typing import Any, TextIO
 
 ESTADOS_IMPRESION = frozenset({"imprimiendo", "running", "printing"})
+ESTADOS_CANCELADO = frozenset({
+    "cancelled", "canceled", "aborted", "stopped", "error", "failed",
+    "cancelado", "cancelada", "detenido", "detenida", "abortado", "abortada",
+})
+ESTADOS_COMPLETADO = frozenset({
+    "complete", "completed", "finished", "done",
+    "completado", "completada", "terminado", "terminada", "finalizado", "finalizada",
+})
 RAMPA_INICIAL_C = 10.0
 TRANSICION_OBJETIVO_S = 20.0
+HUECO_PAUSA_MAX_S = 15.0
 
 
 def _a_float(valor: Any) -> float | None:
@@ -65,6 +74,7 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
     sesion_id: str | None = None
     machine_key: str | None = None
     tuvo_pausa = False
+    estado_final_csv: str | None = None
 
     lector = csv.DictReader(f)
     for fila in lector:
@@ -79,7 +89,13 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
         if "paus" in estado_low:
             tuvo_pausa = True
         if estado_low not in ESTADOS_IMPRESION:
+            if filas_activas:
+                if estado_low in ESTADOS_CANCELADO:
+                    estado_final_csv = "CANCELADO"
+                elif estado_low in ESTADOS_COMPLETADO:
+                    estado_final_csv = "COMPLETADO"
             continue
+        estado_final_csv = None
 
         ts = _parsear_ts(_valor_columna(fila, ("Timestamp", "timestamp")))
         boq_real = _a_float(_valor_columna(fila, ("Nozzle_Real", "Nozzle_Temp", "nozzle_real", "nozzle_temp")))
@@ -118,7 +134,7 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
 
     # Estabilidad térmica en cuerpo (capa >= 2 si hay capas, excluyendo rampa inicial)
     tramo_cuerpo = [r for r in tramo_impresion if (r["capa"] is None or r["capa"] >= 2)]
-    if len(tramo_cuerpo) < 5:
+    if not tramo_cuerpo:
         tramo_cuerpo = tramo_impresion
 
     errores_boq: list[float] = []
@@ -139,10 +155,30 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
     oscilacion_cama_max_c = 0.0
     ultimo_boq_obj: float | None = None
     ts_cambio_boq_obj: float | None = None
+    # Sembrar objetivo previo y detectar si ya alcanzó temperatura antes del cuerpo (evita ocultar caídas graves > 10 °C)
+    boq_en_rampa = True
+    cama_en_rampa = True
+    for r_prev in tramo_impresion:
+        if r_prev["capa"] is not None and r_prev["capa"] < 2:
+            if r_prev["boq_obj"] and r_prev["boq_obj"] > 0:
+                ultimo_boq_obj = r_prev["boq_obj"]
+                if r_prev["boq_real"] is not None and r_prev["boq_real"] >= (r_prev["boq_obj"] - RAMPA_INICIAL_C):
+                    boq_en_rampa = False
+            if r_prev["cama_obj"] and r_prev["cama_obj"] > 0 and r_prev["cama_real"] is not None:
+                if r_prev["cama_real"] >= (r_prev["cama_obj"] - RAMPA_INICIAL_C):
+                    cama_en_rampa = False
     errores_abs_estables: list[float] = []
     temps_boq_estables: list[float] = []
+    ts_anterior: float | None = None
 
     for r in tramo_cuerpo:
+        ts_actual = r["ts"]
+        if ts_actual is not None and ts_anterior is not None and (ts_actual - ts_anterior) > HUECO_PAUSA_MAX_S:
+            caida_inicio_ts = None
+            caida_inicio_capa = None
+        if ts_actual is not None:
+            ts_anterior = ts_actual
+
         if r["camara_real"] is not None and r["camara_real"] > 0:
             camara_vals.append(r["camara_real"])
 
@@ -158,38 +194,44 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
             and (r["ts"] - ts_cambio_boq_obj) < TRANSICION_OBJETIVO_S
         )
 
-        if br is not None and bo is not None and bo > 0 and br >= (bo - RAMPA_INICIAL_C):
-            delta = br - bo
-            errores_boq.append(delta)
-            temps_boq.append(br)
-            objs_boq.append(bo)
-            if not en_transicion:
-                errores_abs_estables.append(abs(delta))
-                temps_boq_estables.append(br)
-                if abs(delta) > oscilacion_boq_max_c:
-                    oscilacion_boq_max_c = abs(delta)
-            if not en_transicion and delta <= -3.0:
-                if caida_inicio_ts is None and r["ts"] is not None:
-                    caida_inicio_ts = r["ts"]
-                    caida_inicio_capa = r["capa"]
-                if delta < caida_peor_delta_c:
-                    caida_peor_delta_c = delta
-                if caida_inicio_ts is not None and r["ts"] is not None:
-                    dur = r["ts"] - caida_inicio_ts
-                    if dur > caida_max_duracion_s:
-                        caida_max_duracion_s = dur
-                    if dur >= 30.0 and caida_detectada_capa is None:
-                        caida_detectada_capa = caida_inicio_capa
-            else:
-                caida_inicio_ts = None
-                caida_inicio_capa = None
+        if br is not None and bo is not None and bo > 0:
+            if boq_en_rampa and br >= (bo - RAMPA_INICIAL_C):
+                boq_en_rampa = False
+            if not boq_en_rampa:
+                delta = br - bo
+                errores_boq.append(delta)
+                temps_boq.append(br)
+                objs_boq.append(bo)
+                if not en_transicion:
+                    errores_abs_estables.append(abs(delta))
+                    temps_boq_estables.append(br)
+                    if abs(delta) > oscilacion_boq_max_c:
+                        oscilacion_boq_max_c = abs(delta)
+                if not en_transicion and delta <= -3.0:
+                    if caida_inicio_ts is None and r["ts"] is not None:
+                        caida_inicio_ts = r["ts"]
+                        caida_inicio_capa = r["capa"]
+                    if delta < caida_peor_delta_c:
+                        caida_peor_delta_c = delta
+                    if caida_inicio_ts is not None and r["ts"] is not None:
+                        dur = r["ts"] - caida_inicio_ts
+                        if dur > caida_max_duracion_s:
+                            caida_max_duracion_s = dur
+                        if dur >= 30.0 and caida_detectada_capa is None:
+                            caida_detectada_capa = caida_inicio_capa
+                else:
+                    caida_inicio_ts = None
+                    caida_inicio_capa = None
 
         cr, co = r["cama_real"], r["cama_obj"]
-        if cr is not None and co is not None and co > 0 and cr >= (co - RAMPA_INICIAL_C):
-            dc = cr - co
-            errores_cama.append(dc)
-            if abs(dc) > oscilacion_cama_max_c:
-                oscilacion_cama_max_c = abs(dc)
+        if cr is not None and co is not None and co > 0:
+            if cama_en_rampa and cr >= (co - RAMPA_INICIAL_C):
+                cama_en_rampa = False
+            if not cama_en_rampa:
+                dc = cr - co
+                errores_cama.append(dc)
+                if abs(dc) > oscilacion_cama_max_c:
+                    oscilacion_cama_max_c = abs(dc)
 
     desvio_p95 = None
     if errores_abs_estables:
@@ -228,6 +270,9 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
             "delta_c": round(real_med - obj_med, 2) if obj_med is not None else None,
         })
 
+    progresos_validos = [r["progreso"] for r in tramo_impresion if r["progreso"] is not None]
+    progreso_max_pct = round(max(progresos_validos), 1) if progresos_validos else None
+
     return {
         "disponible": True,
         "archivo": nombre,
@@ -236,13 +281,15 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
         "total_filas": total_filas,
         "filas_imprimiendo": len(filas_activas),
         "tuvo_pausa": tuvo_pausa,
+        "estado_final_csv": estado_final_csv,
         "duracion_activa_s": duracion_activa_s,
         "capa_max_vista": max((r["capa"] for r in con_capa if r["capa"] is not None), default=None),
+        "progreso_max_pct": progreso_max_pct,
         "boquilla_cuerpo_min_c": round(min(temps_ref), 1) if temps_ref else None,
         "boquilla_cuerpo_max_c": round(max(temps_ref), 1) if temps_ref else None,
         "boquilla_cuerpo_med_c": round(statistics.median(temps_ref), 1) if temps_ref else None,
         "boquilla_obj_med_c": round(statistics.median(objs_boq), 1) if objs_boq else None,
-        "boquilla_desvio_max_c": round(oscilacion_boq_max_c, 2) if errores_boq else None,
+        "boquilla_desvio_max_c": round(oscilacion_boq_max_c, 2) if errores_abs_estables else None,
         "boquilla_desvio_p95_c": desvio_p95,
         "cama_desvio_max_c": round(oscilacion_cama_max_c, 2) if errores_cama else None,
         "camara_min_c": round(min(camara_vals), 1) if camara_vals else None,

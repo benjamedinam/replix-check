@@ -1,34 +1,37 @@
 # Changelog
 
-All notable changes to **Replix Check** will be documented in this file.
+All notable changes to **Replix Check** are documented in this file.
+
+## [0.2.1] - 2026-12-18
+
+### Added
+- **Sequential (`by object`) low-clearance travel detector (`laminadores/traslados.py`):** Single-pass stdlib check for `print_sequence = by object` G-codes (supporting `G0`/`G1`/`G2`/`G3` straight and curved moves, simultaneous XY+retract moves, post-start crossings, and end-of-G-code travels) that flags travel moves passing `< 1.0 mm` over or colliding with an already-finished object, including right after filament changes (`T0`..`Tn` / `M6211`). Built after hitting `OrcaSlicer #17990` (fixed upstream in OrcaSlicer `v2.5.4`).
+- **Multi-material `PLA` on hot bed check:** Flags active `PLA` slots sliced with bed temperature `>= 75 C`.
+- **Automatic `nozzle_type` parsing from G-code:** Reads `nozzle_type` (`hardened_steel`, `brass`, `stainless_steel`, `tungsten_carbide`, etc.) and `retract_length` directly from OrcaSlicer G-code metadata when present.
+- **Editable Max Flowrate target percentage:** Added a `50%` to `95%` numeric target input alongside the `Quality (70%)` and `Speed (86%)` presets.
+- **Standalone Klipper/Moonraker CSV exporter (`scripts/export_moonraker_csv.py`):** Pure-stdlib helper kept outside the OrcaSlicer plugin bundle so the plugin stays network-free (`Low risk`).
+- **English CLI flags:** Added `--height-mm`, `--clean-ceiling`, `--profile-flow`, `--printer`, `--nozzle-mm`, `--nozzle-material`, `--colors`, `--printer-image`, `--theme`, `--output`, and `--open` alongside existing Spanish aliases.
+
+### Fixed
+- **Flow-cap warning threshold:** Standard slices reaching `90%` to `100%` of `filament_max_volumetric_speed` no longer trigger a warning (OrcaSlicer clamps to that cap by design). Warnings only fire if sliced G-code exceeds the declared cap by `> 15%`.
+- **Contextual copy button:** The copy-limit button now appears only on Max Flowrate calibration prints when a new ceiling is calculated.
+- **Severe thermal drop, pause-gap, and deviation accuracy (`telemetria_csv.py`, `diagnostico_cuello.py`):** Warmup filtering now applies only until the hotend first reaches target temperature so severe mid-print drops (`> 10 C`) are never discarded; sampling gaps `> 15 s` (e.g., across pauses) reset the sustained-drop timer; transition-only logs report `In transition` instead of `0.0 C`; steady-state reporting uses actual max deviation instead of the 95th percentile; Layer 1 target temperature is seeded before body tracking so Layer 1 to Layer 2 cooldown ramps do not pollute body min/max.
+- **Aborted, cancelled, completed print status & CSV isolation (`plugin_orca.py`, `diagnostico_cuello.py`):** Telemetry parsing now respects explicit `COMPLETE` / `CANCELLED` / `ERROR` CSV states alongside layer/progress heuristics, records the last printed Z height on stopped Max Flowrate prints as a reference without fabricating a melt-zone failure until confirmed by caliper, clears stale CSV telemetry automatically when loading a different G-code, and labels faster-than-estimated runs as **Slicer est. high** (`actual s vs estimated s`).
+- **Pre-flight rule thresholds:** Raised Layer 1 to body thermal-jump threshold from `15 C` to `20 C`, switched engineering-polymer cooling checks to steady floor fan speed (`> 35%`, ignoring overhang/bridge bursts), and skipped high-PA direct-drive warnings on Bowden profiles (`retract_length >= 3.0 mm`).
+- **UI clarity and signed collision badges:** Preserved negative collision distances (`-0.60 mm collision`) in the headline badge, separated CSV telemetry into its own **Print telemetry (CSV)** block, stripped leading 16-char hex hashes from displayed filenames, hid empty physical chips, and positioned the Max Flowrate `Normal profile` badge cleanly above the bars.
 
 ## [0.2.0] - 2026-12-14
 
 ### Changed
-- **Minimalist Diagnostic UX/UI Redesign (Dark & Light):** Calm, borderless 2-column layout derived from the official `Replix Check` logo palette (`#38BDF8`/`#1E5BC6` brand blue for normal flow & primary CTA, `#22C55E`/`#15803D` emerald for profile limit & healthy state, `#FF7956`/`#E85222` coral strictly for flow excess & critical blockers, `#F7B955`/`#B86407` amber for secondary warnings, dashed gray for undeclared fields).
-- **Zero-clutter header & popover:** Single-row top bar (`Abrir G-code`, `PDF`, `Opciones`), moving theme/style/language selectors (`Oscuro`/`Claro`, `Replix`/`Win 11`/`Orca`, `ES`/`EN`), `Leer perfil vivo`, `Adjuntar CSV`, `Comunidad`, and `Guía` into a clean popover. Zero emojis (100 % crisp inline SVG icons).
-- **Smart finding prioritization:** Measured physical findings (`HALLAZGO`, e.g. `PICO_FLUJO_CERCA_TECHO`, `BOQUILLA_LATON_ABRASIVO`) always sort above undeclared optional fields (`FALTANTE`, e.g. `CAMARA_NO_DEFINIDA`), which now live in a dedicated **Sin declarar / Missing** section.
-- **Enhanced volumetric flow & thermal SVG charts:** Two-tone `<clipPath>` curve (blue below profile limit, coral above) with exact excess layer span (`capas_exceso_inicio`–`capas_exceso_fin`, `exceso_pct`), and a minimum `±3 °C` Y-axis margin on the Layer-2 thermal telemetry chart so healthy `±0.5 °C` regulation never looks like sawtooth noise.
-- **Honest initial profile-only state (`solo_perfil`):** When opened before slicing a `.gcode`, clearly states that only the active OrcaSlicer preset is loaded (never claiming a G-code was evaluated) and surfaces the local printer preview alongside one-click `Abrir G-code` and `Guía` actions.
-- **Natural phrasing & transparency:** Singular/plural labels (`1 aviso` vs. `2 avisos`), `"Sin material"` instead of `"Declarada"` when nozzle material is unset, and explicit `plan/real %` disclosure on `R5` when real print time finishes faster than the slicer estimate.
+- **Diagnostic UI redesign (Dark & Light):** Borderless 2-column layout derived from the `Replix Check` palette.
+- **Single-row top bar & popover:** Moved theme/style/language selectors (`Dark`/`Light`, `Replix`/`Win 11`/`Orca`, `ES`/`EN`), live preset reload, `Attach CSV`, `Community`, and `Guide` into a popover with inline SVG icons.
+- **Finding prioritization:** Measured physical findings sort above undeclared optional fields, which live in a dedicated **Not set** section.
+- **Volumetric flow & thermal SVG charts:** Two-tone `<clipPath>` curve and minimum `+-3 C` Y-axis scale on thermal telemetry charts.
+- **Profile-only initial state:** Clearly indicates when only the active OrcaSlicer preset is loaded before slicing a `.gcode`.
 
 ## [0.1.0] - 2026-11-28
 
 ### Added
-- Native **OrcaSlicer 2.5+** single-file plugin (`dist/replix_check_orca.py`, pure Python stdlib, `dependencies = []`, verified on OrcaSlicer **2.5.1**, **2.5.2**, and **2.5.3** with embedded Python 3.12.13).
-- Zero-popup security design (`Low risk`): uses only official `orca.host.preset_bundle()`, local `resources/profiles` printer thumbnails, pre-approved `SlicingPipelineCapabilityBase` (`psGCodePostProcess`), and in-memory file pickers for optional `.gcode`/`.csv`.
-- **8 deterministic Layer-1 physical pre-flight checks (`R1.1`–`R1.8`):**
-  - Abrasive filament (`CF`/`GF`/Glow) vs. brass nozzle (`ROJO`).
-  - Layer height vs. nozzle diameter (`>75 %` / `>90 %`).
-  - Nozzle Layer 1 & body temperature vs. declared TDS range.
-  - Cold bed / missing chamber temperature on engineering polymers (`ASA`, `ABS`, `PA`, `PC`, `PPA`), evaluating only actually extruded filament slots (`> 0.01 g`).
-  - Layer 1 → body thermal jump `>= 15 °C`.
-  - High Pressure Advance (`> 0.12`, direct-drive sanity check).
-  - Part cooling fan vs. polymer (`> 45 %` on `ASA`/`ABS`/`PA`/`PC`/`PPA`, or `0 %` on `PLA`).
-  - Sliced volumetric flow peak `>= 90 %` of profile ceiling with exact layer number.
-- **Max Flowrate calibration analyzer (`R2`)** with interactive caliper slider and practical **Quality (70 %)** vs. **Speed (86 %)** ceilings ready to copy into OrcaSlicer.
-- **Optional Layer-2 G-code vs. Real print telemetry diagnostics (`R3`–`R6`)** from CSV logs (heater thermal drop `>= 3 °C` for `>= 30 s`, melt-zone bottleneck, motion/acceleration slowdown `> 5 %`, oscillation & cold chamber).
-- **Full-screen Bento UI** with 6 themes (`macOS 27 Glass`, `Windows 11 Fluent 2`, `OrcaSlicer 2.5 Native` × Dark/Light), real local printer cover PNG + 1–16 real filament-color aura, layer-by-layer volumetric flow curve, quick-check physical chips, interactive `? Guide`, and full `EN / ES` toggle.
-- **1-page Letter Pre-flight PDF (`🖨 PDF`)** via clean `@media print` vector layout.
-- **100 % offline `💬 Community` panel** with opt-in anonymous JSON snapshot (`replix-check-community-v1`) and feature-request box.
-- **Standalone CLI** (`python -m replix_check`) for Windows, macOS, and Linux (Python 3.10+).
+- Native **OrcaSlicer 2.5+** single-file plugin (`dist/replix_check_orca.py`, pure Python stdlib, `dependencies = []`, tested on OrcaSlicer 2.5.1, 2.5.2, and 2.5.3).
+- Read-only `Low risk` design: uses `orca.host.preset_bundle()`, local `resources/profiles` printer thumbnails, `SlicingPipelineCapabilityBase` (`psGCodePostProcess`), and in-memory file pickers.
+- Pre-flight physical checks, Max Flowrate calibration assistant, optional CSV telemetry diagnostics, 6 themes with `EN / ES` toggle, 1-page printable job sheet, offline `Community` panel, and standalone CLI.

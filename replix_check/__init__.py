@@ -1,3 +1,3 @@
-"""Replix Check — Diagnóstico abierto de impresoras 3D basado en datos medidos."""
+"""Replix Check: read-only G-code pre-flight and Max Flowrate diagnostics for OrcaSlicer."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"

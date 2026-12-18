@@ -5,12 +5,12 @@
 # [tool.orcaslicer.plugin]
 # id = "replix-check"
 # name = "Replix Check"
-# description = "Read-only print pre-flight & volumetric flow bottleneck diagnostics inside OrcaSlicer (zero permission popups, live printer & 1-16 filament colours, PA/fan/thermal checks, layer flow curve, 1-page PDF sheet, 6 themes)."
+# description = "Read-only G-code pre-flight (by-object low-clearance travel check, multi-material bed/fan/PA checks), Max Flowrate caliper, and optional printer CSV telemetry comparison inside OrcaSlicer."
 # author = "3DREPLIX"
-# version = "0.2.0"
+# version = "0.2.1"
 # ///
 # SPDX-License-Identifier: Apache-2.0
-"""Replix Check v0.2.0 — Plugin nativo todo-en-uno para OrcaSlicer 2.5+.
+"""Replix Check v0.2.1 — Plugin nativo todo-en-uno para OrcaSlicer 2.5+.
 
 Generado automáticamente por `scripts/empaquetar_plugin_orca.py` desde los módulos puros
 de `replix_check/`. 100 % biblioteca estándar, sólo lectura, sin red, sin exec/eval.
@@ -18,7 +18,7 @@ de `replix_check/`. 100 % biblioteca estándar, sólo lectura, sin red, sin exec
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 
 # ==========================================================================
@@ -45,6 +45,15 @@ PLACA_A_CLAVE_TEMPERATURA = {
     "textured pei plate": "textured_plate_temp",
     "textured cool plate": "textured_cool_plate_temp",
     "supertack plate": "supertack_plate_temp",
+}
+
+_MAPA_NOZZLE_TYPE = {
+    "hardened_steel": "acero_endurecido",
+    "brass": "laton",
+    "stainless_steel": "acero_inoxidable",
+    "tungsten_carbide": "carburo_tungsteno",
+    "obxidian": "alto_flujo",
+    "high_flow": "alto_flujo",
 }
 
 _RE_KV = re.compile(r"^;\s*([A-Za-z0-9_.\-\[\]]+)\s*=\s*(.+?)\s*$")
@@ -314,6 +323,16 @@ def leer_metadatos_lineas(
         if usados_flujos:
             flujo_max_perfil = min(usados_flujos)
 
+    nozzle_raw = limpiar_texto_valor(ajustes_seguros.get("nozzle_type")).lower()
+    boquilla_mat_gcode = _MAPA_NOZZLE_TYPE.get(nozzle_raw) or (nozzle_raw if nozzle_raw else None)
+    secuencia_raw = limpiar_texto_valor(ajustes_seguros.get("print_sequence")).lower()
+    secuencia_impresion = "by object" if secuencia_raw in ("by object", "by_object") else (
+        "by layer" if secuencia_raw in ("by layer", "by_layer") else None
+    )
+    retraccion = _valor_slot_float("retraction_length")
+    if retraccion is None:
+        retraccion = _valor_slot_float("retract_length")
+
     return {
         "archivo": nombre,
         "sha256_16": sha256_16,
@@ -327,6 +346,8 @@ def leer_metadatos_lineas(
         "slots_usados": slots_usados,
         "materiales_por_slot": limpiar_texto_valor(ajustes_seguros.get("filament_type")),
         "boquilla_diametro_mm": primer_numero(ajustes_seguros.get("nozzle_diameter")),
+        "boquilla_material_gcode": boquilla_mat_gcode,
+        "secuencia_impresion": secuencia_impresion,
         "altura_capa_mm": primer_numero(ajustes_seguros.get("layer_height")),
         "altura_primera_capa_mm": primer_numero(
             ajustes_seguros.get("initial_layer_print_height") or ajustes_seguros.get("first_layer_height")
@@ -348,7 +369,7 @@ def leer_metadatos_lineas(
         "pa_valor": _valor_slot_float("pressure_advance"),
         "fan_min_pct": _valor_slot_float("fan_min_speed"),
         "fan_max_pct": _valor_slot_float("fan_max_speed"),
-        "retraccion_mm": _valor_slot_float("retraction_length"),
+        "retraccion_mm": retraccion,
         "colores_filamento": extraer_colores_filamento(ajustes_seguros),
         "claves_ocultadas": ocultadas,
     }
@@ -981,6 +1002,540 @@ class orca_pruebas:
 
 
 # ==========================================================================
+# MÓDULO: replix_check/laminadores/traslados.py
+# ==========================================================================
+
+import math
+from collections.abc import Iterable
+from typing import Any
+
+TAM_CELDA_MM: float = 2.0
+MARGEN_BORDE_CELDA_MM: float = 0.25
+UMBRAL_HOLGURA_MM: float = 1.0
+UMBRAL_BAJADA_Z_PIEZA_MM: float = 1.0
+VENTANA_CAMBIO_COLOR_LINEAS: int = 30
+PASO_MUESTREO_TRASLADO_MM: float = 0.5
+PASO_MUESTREO_EXTRUSION_MM: float = 1.5
+RADIO_DESPEGUE_MM: float = 5.0
+PASO_MAX_DESPEGUE_MM: float = 2.0
+
+ESTADO_SIN_RIESGO = "SIN_RIESGO"
+ESTADO_RIESGO = "RIESGO"
+ESTADO_NO_EVALUABLE = "NO_EVALUABLE"
+
+SECUENCIA_POR_OBJETO = "by object"
+SECUENCIA_POR_CAPA = "by layer"
+
+
+def _normalizar_secuencia(valor: str) -> str | None:
+    v = valor.strip().lower()
+    if v in ("by object", "by_object"):
+        return SECUENCIA_POR_OBJETO
+    if v in ("by layer", "by_layer"):
+        return SECUENCIA_POR_CAPA
+    return None
+
+
+def _extraer_nombre_objeto_comentario(linea: str) -> str | None:
+    baja = linea.lower()
+    for prefijo in ("; start printing object", "; printing object"):
+        if baja.startswith(prefijo):
+            resto = linea[len(prefijo):].strip()
+            if resto.startswith(":"):
+                resto = resto[1:].strip()
+            if resto.lower().startswith("id:"):
+                resto = resto[3:].strip()
+            return resto or None
+    return None
+
+
+def _extraer_nombre_exclude_object(codigo: str) -> str | None:
+    for tok in codigo.split()[1:]:
+        if tok.upper().startswith("NAME="):
+            nombre = tok[5:].strip().strip('"').strip("'")
+            return nombre or None
+    return None
+
+
+def _registrar_extrusion_en_mapa(
+    mapa_celdas: dict[tuple[int, int], tuple[float, str]],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    z: float,
+    pieza_id: str,
+) -> None:
+    dx = x1 - x0
+    dy = y1 - y0
+    if abs(dx) <= TAM_CELDA_MM and abs(dy) <= TAM_CELDA_MM:
+        c0 = (int(math.floor(x0 / TAM_CELDA_MM)), int(math.floor(y0 / TAM_CELDA_MM)))
+        prev = mapa_celdas.get(c0)
+        if prev is None or z > prev[0]:
+            mapa_celdas[c0] = (z, pieza_id)
+        c1 = (int(math.floor(x1 / TAM_CELDA_MM)), int(math.floor(y1 / TAM_CELDA_MM)))
+        if c1 != c0:
+            prev1 = mapa_celdas.get(c1)
+            if prev1 is None or z > prev1[0]:
+                mapa_celdas[c1] = (z, pieza_id)
+        return
+
+    pasos = int(max(abs(dx), abs(dy)) / PASO_MUESTREO_EXTRUSION_MM) + 1
+    inv = 1.0 / pasos
+    for i in range(pasos + 1):
+        t = i * inv
+        clave = (
+            int(math.floor((x0 + dx * t) / TAM_CELDA_MM)),
+            int(math.floor((y0 + dy * t) / TAM_CELDA_MM)),
+        )
+        prev = mapa_celdas.get(clave)
+        if prev is None or z > prev[0]:
+            mapa_celdas[clave] = (z, pieza_id)
+
+
+def _resolver_ij_desde_r(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    r_val: float,
+    horario: bool,
+) -> tuple[float, float] | None:
+    dx = x1 - x0
+    dy = y1 - y0
+    dist = math.hypot(dx, dy)
+    if dist <= 1e-6 or abs(r_val) <= 1e-6:
+        return None
+    d2 = dist * 0.5
+    r_abs = abs(r_val)
+    if r_abs < d2 - 1e-4:
+        return None
+    h = math.sqrt(max(0.0, r_abs * r_abs - d2 * d2))
+    mx = (x0 + x1) * 0.5
+    my = (y0 + y1) * 0.5
+    nx = -dy / dist
+    ny = dx / dist
+    # G2 (CW) con R>0 usa centro a la derecha (-1); G3 (CCW) con R>0 usa izquierda (+1); R<0 invierte al arco mayor
+    lado_izq = (not horario) if r_val > 0 else horario
+    signo = 1.0 if lado_izq else -1.0
+    cx = mx + signo * h * nx
+    cy = my + signo * h * ny
+    return (cx - x0, cy - y0)
+
+
+def _registrar_arco_en_mapa(
+    mapa_celdas: dict[tuple[int, int], tuple[float, str]],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    i_off: float,
+    j_off: float,
+    horario: bool,
+    z: float,
+    pieza_id: str,
+) -> None:
+    cx = x0 + i_off
+    cy = y0 + j_off
+    r = math.hypot(i_off, j_off)
+    if r <= 1e-6:
+        _registrar_extrusion_en_mapa(mapa_celdas, x0, y0, x1, y1, z, pieza_id)
+        return
+    a0 = math.atan2(y0 - cy, x0 - cx)
+    a1 = math.atan2(y1 - cy, x1 - cx)
+    if horario:
+        barrido = a0 - a1
+        if barrido <= 1e-6:
+            barrido += 2.0 * math.pi
+        signo = -1.0
+    else:
+        barrido = a1 - a0
+        if barrido <= 1e-6:
+            barrido += 2.0 * math.pi
+        signo = 1.0
+    largo = r * barrido
+    pasos = max(4, min(256, int(math.ceil(largo / (TAM_CELDA_MM * 0.5)))))
+    for k in range(pasos + 1):
+        ang = a0 + signo * barrido * (k / pasos)
+        px = cx + r * math.cos(ang)
+        py = cy + r * math.sin(ang)
+        clave = (int(math.floor(px / TAM_CELDA_MM)), int(math.floor(py / TAM_CELDA_MM)))
+        prev = mapa_celdas.get(clave)
+        if prev is None or z > prev[0]:
+            mapa_celdas[clave] = (z, pieza_id)
+
+
+def _evaluar_traslados_entre_piezas(
+    traslados_pendientes: list[
+        tuple[int, int, float, float, float, float, float, float, float | None, bool, tuple[float, float, bool] | None]
+    ],
+    mapa_celdas: dict[tuple[int, int], tuple[float, str]],
+    pos_ultima_extrusion: tuple[float, float] | None,
+    salida: list[dict[str, Any]],
+    pieza_ignorar: str | None = None,
+    permitir_penetracion_propia: bool = False,
+) -> None:
+    if not traslados_pendientes or not mapa_celdas:
+        return
+    ux = pos_ultima_extrusion[0] if pos_ultima_extrusion is not None else None
+    uy = pos_ultima_extrusion[1] if pos_ultima_extrusion is not None else None
+
+    for (linea, capa, x0, y0, z0, x1, y1, z1, vel_f, cambio_color, arco) in traslados_pendientes:
+        dx = x1 - x0
+        dy = y1 - y0
+        dist_xy = math.hypot(dx, dy)
+        if arco is None and dist_xy <= 1e-6:
+            continue
+        if (
+            arco is None
+            and ux is not None
+            and uy is not None
+            and z1 > z0
+            and dist_xy <= PASO_MAX_DESPEGUE_MM
+            and math.hypot(x1 - ux, y1 - uy) <= RADIO_DESPEGUE_MM
+        ):
+            continue
+
+        dz = z1 - z0
+        puntos: list[tuple[float, float, float]] = []
+        if arco is not None:
+            i_off, j_off, horario = arco
+            cx = x0 + i_off
+            cy = y0 + j_off
+            r = math.hypot(i_off, j_off)
+            if r > 1e-6:
+                a0 = math.atan2(y0 - cy, x0 - cx)
+                a1 = math.atan2(y1 - cy, x1 - cx)
+                if horario:
+                    barrido = a0 - a1
+                    if barrido <= 1e-6:
+                        barrido += 2.0 * math.pi
+                    signo = -1.0
+                else:
+                    barrido = a1 - a0
+                    if barrido <= 1e-6:
+                        barrido += 2.0 * math.pi
+                    signo = 1.0
+                largo = r * barrido
+                pasos = max(4, min(512, int(math.ceil(largo / PASO_MUESTREO_TRASLADO_MM))))
+                inv = 1.0 / pasos
+                for i in range(pasos + 1):
+                    t = i * inv
+                    ang = a0 + signo * barrido * t
+                    puntos.append((cx + r * math.cos(ang), cy + r * math.sin(ang), z0 + dz * t))
+        if not puntos:
+            if dist_xy <= 1e-6:
+                continue
+            pasos = max(1, int(math.ceil(dist_xy / PASO_MUESTREO_TRASLADO_MM)))
+            inv = 1.0 / pasos
+            for i in range(pasos + 1):
+                t = i * inv
+                puntos.append((x0 + dx * t, y0 + dy * t, z0 + dz * t))
+
+        peor_holgura: float | None = None
+        pieza_peor: str | None = None
+
+        for (px, py, pz) in puntos:
+            cx0 = int(math.floor((px - MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
+            cx1 = int(math.floor((px + MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
+            cy0 = int(math.floor((py - MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
+            cy1 = int(math.floor((py + MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
+            for cx_idx in (cx0,) if cx0 == cx1 else (cx0, cx1):
+                for cy_idx in (cy0,) if cy0 == cy1 else (cy0, cy1):
+                    celda = mapa_celdas.get((cx_idx, cy_idx))
+                    if celda is None:
+                        continue
+                    z_celda, pieza_celda = celda
+                    holgura = pz - z_celda
+                    if pieza_ignorar is not None and pieza_celda == pieza_ignorar:
+                        if not (permitir_penetracion_propia and holgura < -0.05):
+                            continue
+                    if holgura < UMBRAL_HOLGURA_MM:
+                        if peor_holgura is None or holgura < peor_holgura:
+                            peor_holgura = holgura
+                            pieza_peor = pieza_celda
+
+        if peor_holgura is not None:
+            salida.append({
+                "linea": linea,
+                "capa": capa,
+                "holgura_mm": round(peor_holgura, 3),
+                "velocidad_f": vel_f,
+                "pieza_sobre": pieza_peor,
+                "cambio_color": cambio_color,
+            })
+
+
+def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
+    """Analiza un G-code secuencial («by object») y detecta traslados bajos (< 1.0 mm) sobre piezas terminadas."""
+    secuencia: str | None = None
+    mapa_celdas: dict[tuple[int, int], tuple[float, str]] = {}
+    traslados_riesgosos: list[dict[str, Any]] = []
+    traslados_pendientes: list[
+        tuple[int, int, float, float, float, float, float, float, float | None, bool, tuple[float, float, bool] | None]
+    ] = []
+
+    x_actual = y_actual = z_actual = e_actual = 0.0
+    f_actual: float | None = None
+    tiene_xy = False
+    absoluto_xyz = True
+    e_relativo = True
+
+    vio_capas = False
+    capa_actual = 0
+    en_wipe = False
+
+    usa_marcas_objeto = False
+    indice_pieza_z = 1
+    pieza_actual = "pieza_1"
+    piezas_vistas: set[str] = set()
+    z_max_pieza_actual: float | None = None
+    pieza_origen: str | None = None
+    pos_ultima_extrusion: tuple[float, float] | None = None
+    ultima_linea_cambio_color: int | None = None
+
+    for num_linea, linea_raw in enumerate(lineas, start=1):
+        linea = linea_raw.strip() if isinstance(linea_raw, str) else ""
+        if not linea:
+            continue
+
+        if linea[0] == ";":
+            if linea.startswith(";LAYER_CHANGE"):
+                vio_capas = True
+                capa_actual += 1
+                continue
+            if linea.startswith(";LAYER:"):
+                partes_capa = linea[7:].strip().split(None, 1)
+                if partes_capa:
+                    try:
+                        n_capa = int(partes_capa[0])
+                        capa_actual = n_capa
+                        if n_capa >= 1:
+                            vio_capas = True
+                    except ValueError:
+                        pass
+                continue
+            if linea.startswith(";Z:"):
+                partes_z = linea[3:].strip().split(None, 1)
+                if partes_z:
+                    try:
+                        z_capa = float(partes_z[0])
+                        if (
+                            not usa_marcas_objeto
+                            and z_max_pieza_actual is not None
+                            and (z_max_pieza_actual - z_capa) > UMBRAL_BAJADA_Z_PIEZA_MM
+                        ):
+                            indice_pieza_z += 1
+                            pieza_actual = f"pieza_{indice_pieza_z}"
+                            z_max_pieza_actual = z_capa
+                    except ValueError:
+                        pass
+                continue
+            if linea.startswith(";WIPE_START"):
+                en_wipe = True
+                continue
+            if linea.startswith(";WIPE_END"):
+                en_wipe = False
+                continue
+            if "print_sequence" in linea:
+                pos_eq = linea.find("=")
+                if pos_eq < 0:
+                    pos_eq = linea.find(":")
+                if pos_eq >= 0:
+                    sec = _normalizar_secuencia(linea[pos_eq + 1:])
+                    if sec is not None:
+                        secuencia = sec
+                        if secuencia == SECUENCIA_POR_CAPA:
+                            mapa_celdas.clear()
+                            traslados_pendientes.clear()
+                            traslados_riesgosos.clear()
+                continue
+            if "printing object" in linea.lower():
+                nombre_obj = _extraer_nombre_objeto_comentario(linea)
+                if nombre_obj:
+                    usa_marcas_objeto = True
+                    pieza_actual = nombre_obj
+                    z_max_pieza_actual = None
+                continue
+            continue
+
+        if secuencia == SECUENCIA_POR_CAPA:
+            continue
+
+        pos_com = linea.find(";")
+        codigo = linea[:pos_com].strip() if pos_com >= 0 else linea
+        if not codigo or codigo[0] not in ("G", "g", "M", "m", "T", "t", "E", "e"):
+            continue
+
+        tokens = codigo.split()
+        cmd = tokens[0].upper()
+
+        if cmd == "EXCLUDE_OBJECT_START":
+            nombre_obj = _extraer_nombre_exclude_object(codigo)
+            if nombre_obj:
+                usa_marcas_objeto = True
+                pieza_actual = nombre_obj
+                z_max_pieza_actual = None
+            continue
+        if cmd == "M6211" or (len(cmd) >= 2 and cmd[0] == "T" and cmd[1:].isdigit()):
+            ultima_linea_cambio_color = num_linea
+            continue
+        if cmd == "G90":
+            absoluto_xyz = True
+            continue
+        if cmd == "G91":
+            absoluto_xyz = False
+            continue
+        if cmd == "M82":
+            e_relativo = False
+            continue
+        if cmd == "M83":
+            e_relativo = True
+            continue
+        if cmd == "G92":
+            for tok in tokens[1:]:
+                if len(tok) >= 2 and tok[0] in ("E", "e"):
+                    try:
+                        e_actual = float(tok[1:])
+                    except ValueError:
+                        pass
+            continue
+        if cmd not in ("G0", "G1", "G2", "G3"):
+            continue
+
+        x_nuevo, y_nuevo, z_nuevo = x_actual, y_actual, z_actual
+        i_off: float | None = None
+        j_off: float | None = None
+        r_arco: float | None = None
+        e_valor: float | None = None
+        cambio_xy = False
+
+        for tok in tokens[1:]:
+            if len(tok) < 2:
+                continue
+            letra = tok[0]
+            try:
+                val = float(tok[1:])
+            except ValueError:
+                continue
+            if letra in ("X", "x"):
+                x_nuevo = val if absoluto_xyz else (x_actual + val)
+                cambio_xy = True
+            elif letra in ("Y", "y"):
+                y_nuevo = val if absoluto_xyz else (y_actual + val)
+                cambio_xy = True
+            elif letra in ("Z", "z"):
+                z_nuevo = val if absoluto_xyz else (z_actual + val)
+            elif letra in ("I", "i"):
+                i_off = val
+            elif letra in ("J", "j"):
+                j_off = val
+            elif letra in ("R", "r"):
+                r_arco = val
+            elif letra in ("E", "e"):
+                e_valor = val
+            elif letra in ("F", "f"):
+                f_actual = val
+
+        if cmd in ("G2", "G3") and i_off is None and j_off is None and r_arco is not None and tiene_xy:
+            ij_res = _resolver_ij_desde_r(x_actual, y_actual, x_nuevo, y_nuevo, r_arco, cmd == "G2")
+            if ij_res is not None:
+                i_off, j_off = ij_res
+
+        es_extrusion = False
+        if e_valor is not None:
+            if e_relativo:
+                if e_valor > 0.0:
+                    es_extrusion = True
+                e_actual += e_valor
+            else:
+                if e_valor > e_actual + 1e-9:
+                    es_extrusion = True
+                e_actual = e_valor
+
+        if es_extrusion:
+            es_arco = cmd in ("G2", "G3") and (i_off is not None or j_off is not None)
+            if vio_capas and (cambio_xy or es_arco):
+                if (
+                    not usa_marcas_objeto
+                    and z_max_pieza_actual is not None
+                    and (z_max_pieza_actual - z_nuevo) > UMBRAL_BAJADA_Z_PIEZA_MM
+                ):
+                    indice_pieza_z += 1
+                    pieza_actual = f"pieza_{indice_pieza_z}"
+                    z_max_pieza_actual = z_nuevo
+                if pieza_origen is not None and pieza_actual != pieza_origen:
+                    _evaluar_traslados_entre_piezas(
+                        traslados_pendientes, mapa_celdas, pos_ultima_extrusion, traslados_riesgosos
+                    )
+                elif len(piezas_vistas) >= 2 and traslados_pendientes:
+                    _evaluar_traslados_entre_piezas(
+                        traslados_pendientes,
+                        mapa_celdas,
+                        pos_ultima_extrusion,
+                        traslados_riesgosos,
+                        pieza_ignorar=pieza_actual,
+                    )
+                traslados_pendientes.clear()
+                x_ini = x_actual if tiene_xy else x_nuevo
+                y_ini = y_actual if tiene_xy else y_nuevo
+                if es_arco:
+                    _registrar_arco_en_mapa(
+                        mapa_celdas,
+                        x_ini,
+                        y_ini,
+                        x_nuevo,
+                        y_nuevo,
+                        i_off or 0.0,
+                        j_off or 0.0,
+                        cmd == "G2",
+                        z_nuevo,
+                        pieza_actual,
+                    )
+                else:
+                    _registrar_extrusion_en_mapa(mapa_celdas, x_ini, y_ini, x_nuevo, y_nuevo, z_nuevo, pieza_actual)
+                if z_max_pieza_actual is None or z_nuevo > z_max_pieza_actual:
+                    z_max_pieza_actual = z_nuevo
+                piezas_vistas.add(pieza_actual)
+                pieza_origen = pieza_actual
+                pos_ultima_extrusion = (x_nuevo, y_nuevo)
+        else:
+            es_arco_viaje = cmd in ("G2", "G3") and (i_off is not None or j_off is not None)
+            if vio_capas and (cambio_xy or es_arco_viaje) and tiene_xy and not en_wipe and pieza_origen is not None:
+                hubo_cambio_color = (
+                    ultima_linea_cambio_color is not None
+                    and (num_linea - ultima_linea_cambio_color) <= VENTANA_CAMBIO_COLOR_LINEAS
+                )
+                arco_info = (i_off or 0.0, j_off or 0.0, cmd == "G2") if es_arco_viaje else None
+                traslados_pendientes.append((
+                    num_linea, capa_actual, x_actual, y_actual, z_actual,
+                    x_nuevo, y_nuevo, z_nuevo, f_actual, hubo_cambio_color, arco_info,
+                ))
+
+        x_actual, y_actual, z_actual = x_nuevo, y_nuevo, z_nuevo
+        if cambio_xy:
+            tiene_xy = True
+
+    if secuencia == SECUENCIA_POR_CAPA:
+        return {"secuencia": SECUENCIA_POR_CAPA, "traslados_riesgosos": [], "peor_holgura_mm": None, "estado": ESTADO_SIN_RIESGO}
+    if not vio_capas:
+        return {"secuencia": secuencia, "traslados_riesgosos": [], "peor_holgura_mm": None, "estado": ESTADO_NO_EVALUABLE}
+    if traslados_pendientes and piezas_vistas:
+        _evaluar_traslados_entre_piezas(
+            traslados_pendientes,
+            mapa_celdas,
+            pos_ultima_extrusion,
+            traslados_riesgosos,
+            pieza_ignorar=pieza_actual,
+            permitir_penetracion_propia=True,
+        )
+        traslados_pendientes.clear()
+    if traslados_riesgosos:
+        peor = min(t["holgura_mm"] for t in traslados_riesgosos)
+        return {"secuencia": secuencia, "traslados_riesgosos": traslados_riesgosos, "peor_holgura_mm": round(peor, 3), "estado": ESTADO_RIESGO}
+    return {"secuencia": secuencia, "traslados_riesgosos": [], "peor_holgura_mm": None, "estado": ESTADO_SIN_RIESGO}
+
+# ==========================================================================
 # MÓDULO: replix_check/laminadores/orca.py
 # ==========================================================================
 
@@ -1176,10 +1731,20 @@ def _analizar_plan_desde_lineas(
 
 
 def analizar_gcode_orca(ruta: str | Path) -> dict[str, Any]:
-    """Analiza un G-code de OrcaSlicer en disco y devuelve metadatos, prueba detectada y plan físico."""
+    """Analiza un G-code de OrcaSlicer en disco y devuelve metadatos, prueba detectada, traslados y plan físico."""
     meta = leer_metadatos_gcode(ruta)
     prueba = orca_pruebas.reconocer_archivo(str(ruta))
-    return _analizar_plan_desde_lineas(abrir_lineas_gcode(ruta), meta, prueba)
+    res = _analizar_plan_desde_lineas(abrir_lineas_gcode(ruta), meta, prueba)
+    if meta.get("secuencia_impresion") == "by object":
+        res["traslados"] = revisar_traslados_por_objeto(abrir_lineas_gcode(ruta))
+    else:
+        res["traslados"] = {
+            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "estado": "SIN_RIESGO",
+        }
+    return res
 
 
 def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dict[str, Any]:
@@ -1190,7 +1755,17 @@ def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dic
     lineas = texto.splitlines(keepends=True)
     meta = leer_metadatos_lineas(lineas, nombre=nombre, tamano_bytes=len(datos), sha256_16=sha16)
     prueba = orca_pruebas.reconocer(lineas)
-    return _analizar_plan_desde_lineas(lineas, meta, prueba)
+    res = _analizar_plan_desde_lineas(lineas, meta, prueba)
+    if meta.get("secuencia_impresion") == "by object":
+        res["traslados"] = revisar_traslados_por_objeto(lineas)
+    else:
+        res["traslados"] = {
+            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "estado": "SIN_RIESGO",
+        }
+    return res
 
 # ==========================================================================
 # MÓDULO: replix_check/telemetria_csv.py
@@ -1206,8 +1781,17 @@ from pathlib import Path
 from typing import Any, TextIO
 
 ESTADOS_IMPRESION = frozenset({"imprimiendo", "running", "printing"})
+ESTADOS_CANCELADO = frozenset({
+    "cancelled", "canceled", "aborted", "stopped", "error", "failed",
+    "cancelado", "cancelada", "detenido", "detenida", "abortado", "abortada",
+})
+ESTADOS_COMPLETADO = frozenset({
+    "complete", "completed", "finished", "done",
+    "completado", "completada", "terminado", "terminada", "finalizado", "finalizada",
+})
 RAMPA_INICIAL_C = 10.0
 TRANSICION_OBJETIVO_S = 20.0
+HUECO_PAUSA_MAX_S = 15.0
 
 
 def _a_float(valor: Any) -> float | None:
@@ -1255,6 +1839,7 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
     sesion_id: str | None = None
     machine_key: str | None = None
     tuvo_pausa = False
+    estado_final_csv: str | None = None
 
     lector = csv.DictReader(f)
     for fila in lector:
@@ -1269,7 +1854,13 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
         if "paus" in estado_low:
             tuvo_pausa = True
         if estado_low not in ESTADOS_IMPRESION:
+            if filas_activas:
+                if estado_low in ESTADOS_CANCELADO:
+                    estado_final_csv = "CANCELADO"
+                elif estado_low in ESTADOS_COMPLETADO:
+                    estado_final_csv = "COMPLETADO"
             continue
+        estado_final_csv = None
 
         ts = _parsear_ts(_valor_columna(fila, ("Timestamp", "timestamp")))
         boq_real = _a_float(_valor_columna(fila, ("Nozzle_Real", "Nozzle_Temp", "nozzle_real", "nozzle_temp")))
@@ -1308,7 +1899,7 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
 
     # Estabilidad térmica en cuerpo (capa >= 2 si hay capas, excluyendo rampa inicial)
     tramo_cuerpo = [r for r in tramo_impresion if (r["capa"] is None or r["capa"] >= 2)]
-    if len(tramo_cuerpo) < 5:
+    if not tramo_cuerpo:
         tramo_cuerpo = tramo_impresion
 
     errores_boq: list[float] = []
@@ -1329,10 +1920,30 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
     oscilacion_cama_max_c = 0.0
     ultimo_boq_obj: float | None = None
     ts_cambio_boq_obj: float | None = None
+    # Sembrar objetivo previo y detectar si ya alcanzó temperatura antes del cuerpo (evita ocultar caídas graves > 10 °C)
+    boq_en_rampa = True
+    cama_en_rampa = True
+    for r_prev in tramo_impresion:
+        if r_prev["capa"] is not None and r_prev["capa"] < 2:
+            if r_prev["boq_obj"] and r_prev["boq_obj"] > 0:
+                ultimo_boq_obj = r_prev["boq_obj"]
+                if r_prev["boq_real"] is not None and r_prev["boq_real"] >= (r_prev["boq_obj"] - RAMPA_INICIAL_C):
+                    boq_en_rampa = False
+            if r_prev["cama_obj"] and r_prev["cama_obj"] > 0 and r_prev["cama_real"] is not None:
+                if r_prev["cama_real"] >= (r_prev["cama_obj"] - RAMPA_INICIAL_C):
+                    cama_en_rampa = False
     errores_abs_estables: list[float] = []
     temps_boq_estables: list[float] = []
+    ts_anterior: float | None = None
 
     for r in tramo_cuerpo:
+        ts_actual = r["ts"]
+        if ts_actual is not None and ts_anterior is not None and (ts_actual - ts_anterior) > HUECO_PAUSA_MAX_S:
+            caida_inicio_ts = None
+            caida_inicio_capa = None
+        if ts_actual is not None:
+            ts_anterior = ts_actual
+
         if r["camara_real"] is not None and r["camara_real"] > 0:
             camara_vals.append(r["camara_real"])
 
@@ -1348,38 +1959,44 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
             and (r["ts"] - ts_cambio_boq_obj) < TRANSICION_OBJETIVO_S
         )
 
-        if br is not None and bo is not None and bo > 0 and br >= (bo - RAMPA_INICIAL_C):
-            delta = br - bo
-            errores_boq.append(delta)
-            temps_boq.append(br)
-            objs_boq.append(bo)
-            if not en_transicion:
-                errores_abs_estables.append(abs(delta))
-                temps_boq_estables.append(br)
-                if abs(delta) > oscilacion_boq_max_c:
-                    oscilacion_boq_max_c = abs(delta)
-            if not en_transicion and delta <= -3.0:
-                if caida_inicio_ts is None and r["ts"] is not None:
-                    caida_inicio_ts = r["ts"]
-                    caida_inicio_capa = r["capa"]
-                if delta < caida_peor_delta_c:
-                    caida_peor_delta_c = delta
-                if caida_inicio_ts is not None and r["ts"] is not None:
-                    dur = r["ts"] - caida_inicio_ts
-                    if dur > caida_max_duracion_s:
-                        caida_max_duracion_s = dur
-                    if dur >= 30.0 and caida_detectada_capa is None:
-                        caida_detectada_capa = caida_inicio_capa
-            else:
-                caida_inicio_ts = None
-                caida_inicio_capa = None
+        if br is not None and bo is not None and bo > 0:
+            if boq_en_rampa and br >= (bo - RAMPA_INICIAL_C):
+                boq_en_rampa = False
+            if not boq_en_rampa:
+                delta = br - bo
+                errores_boq.append(delta)
+                temps_boq.append(br)
+                objs_boq.append(bo)
+                if not en_transicion:
+                    errores_abs_estables.append(abs(delta))
+                    temps_boq_estables.append(br)
+                    if abs(delta) > oscilacion_boq_max_c:
+                        oscilacion_boq_max_c = abs(delta)
+                if not en_transicion and delta <= -3.0:
+                    if caida_inicio_ts is None and r["ts"] is not None:
+                        caida_inicio_ts = r["ts"]
+                        caida_inicio_capa = r["capa"]
+                    if delta < caida_peor_delta_c:
+                        caida_peor_delta_c = delta
+                    if caida_inicio_ts is not None and r["ts"] is not None:
+                        dur = r["ts"] - caida_inicio_ts
+                        if dur > caida_max_duracion_s:
+                            caida_max_duracion_s = dur
+                        if dur >= 30.0 and caida_detectada_capa is None:
+                            caida_detectada_capa = caida_inicio_capa
+                else:
+                    caida_inicio_ts = None
+                    caida_inicio_capa = None
 
         cr, co = r["cama_real"], r["cama_obj"]
-        if cr is not None and co is not None and co > 0 and cr >= (co - RAMPA_INICIAL_C):
-            dc = cr - co
-            errores_cama.append(dc)
-            if abs(dc) > oscilacion_cama_max_c:
-                oscilacion_cama_max_c = abs(dc)
+        if cr is not None and co is not None and co > 0:
+            if cama_en_rampa and cr >= (co - RAMPA_INICIAL_C):
+                cama_en_rampa = False
+            if not cama_en_rampa:
+                dc = cr - co
+                errores_cama.append(dc)
+                if abs(dc) > oscilacion_cama_max_c:
+                    oscilacion_cama_max_c = abs(dc)
 
     desvio_p95 = None
     if errores_abs_estables:
@@ -1418,6 +2035,9 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
             "delta_c": round(real_med - obj_med, 2) if obj_med is not None else None,
         })
 
+    progresos_validos = [r["progreso"] for r in tramo_impresion if r["progreso"] is not None]
+    progreso_max_pct = round(max(progresos_validos), 1) if progresos_validos else None
+
     return {
         "disponible": True,
         "archivo": nombre,
@@ -1426,13 +2046,15 @@ def _leer_telemetria_stream(f: TextIO, nombre: str) -> dict[str, Any]:
         "total_filas": total_filas,
         "filas_imprimiendo": len(filas_activas),
         "tuvo_pausa": tuvo_pausa,
+        "estado_final_csv": estado_final_csv,
         "duracion_activa_s": duracion_activa_s,
         "capa_max_vista": max((r["capa"] for r in con_capa if r["capa"] is not None), default=None),
+        "progreso_max_pct": progreso_max_pct,
         "boquilla_cuerpo_min_c": round(min(temps_ref), 1) if temps_ref else None,
         "boquilla_cuerpo_max_c": round(max(temps_ref), 1) if temps_ref else None,
         "boquilla_cuerpo_med_c": round(statistics.median(temps_ref), 1) if temps_ref else None,
         "boquilla_obj_med_c": round(statistics.median(objs_boq), 1) if objs_boq else None,
-        "boquilla_desvio_max_c": round(oscilacion_boq_max_c, 2) if errores_boq else None,
+        "boquilla_desvio_max_c": round(oscilacion_boq_max_c, 2) if errores_abs_estables else None,
         "boquilla_desvio_p95_c": desvio_p95,
         "cama_desvio_max_c": round(oscilacion_cama_max_c, 2) if errores_cama else None,
         "camara_min_c": round(min(camara_vals), 1) if camara_vals else None,
@@ -1634,7 +2256,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
-VERSION_MOTOR = "0.2.0"
+VERSION_MOTOR = "0.2.1"
 
 # Constantes con nombre (alineadas con core/analisis_capas.py y decisiones v0.1)
 FACTOR_CALIDAD = 0.70
@@ -1807,9 +2429,14 @@ def diagnosticar(
     boquilla_diam = hw.get("boquilla_diametro_mm") or meta.get("boquilla_diametro_mm")
     boquilla_diam_origen = "DECLARADO" if hw.get("boquilla_diametro_mm") else ("G-CODE" if meta.get("boquilla_diametro_mm") else "NO_EVALUABLE")
 
-    boquilla_mat = hw.get("boquilla_material") or None
+    boquilla_mat = hw.get("boquilla_material") or meta.get("boquilla_material_gcode") or None
     material_nombre = hw.get("material") or meta.get("material_perfil") or "No declarado"
     familia_mat = _familia_material(material_nombre) or _familia_material(meta.get("nombre_perfil_filamento"))
+    familias_activas = {
+        _familia_material(m) for m in _separar_filamentos(material_nombre) if _familia_material(m)
+    }
+    if familia_mat:
+        familias_activas.add(familia_mat)
 
     temp_min_ref = hw.get("temp_min_c")
     temp_max_ref = hw.get("temp_max_c")
@@ -1825,6 +2452,40 @@ def diagnosticar(
         orden = {"VERDE": 0, "AMARILLO": 1, "ROJO": 2}
         if orden.get(nuevo, 0) > orden.get(peor_r1, 0):
             peor_r1 = nuevo
+
+    # R1.0 Traslado bajo entre piezas en impresión secuencial («by object», clase Orca #17990)
+    traslados_info = analisis_gcode.get("traslados") or {}
+    if traslados_info.get("estado") == "RIESGO" and traslados_info.get("traslados_riesgosos"):
+        _subir_color("ROJO")
+        lista_tr = traslados_info["traslados_riesgosos"]
+        peor_h = traslados_info.get("peor_holgura_mm")
+        primero = lista_tr[0]
+        tras_cc = " tras cambio de filamento" if primero.get("cambio_color") else ""
+        n_tr = len(lista_tr)
+        if peor_h is not None and peor_h < 0.0:
+            pref_tr = (
+                f"1 traslado colisiona ({peor_h:.2f} mm) contra una pieza terminada{tras_cc} (línea {primero.get('linea')})."
+                if n_tr == 1
+                else f"{n_tr} traslados colisionan (hasta {peor_h:.2f} mm) contra una pieza terminada{tras_cc} (primera en línea {primero.get('linea')})."
+            )
+            tit_tr = f"Colisión en traslado por objeto ({peor_h:.2f} mm)"
+        elif peor_h is not None:
+            pref_tr = (
+                f"1 traslado pasa a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')})."
+                if n_tr == 1
+                else f"{n_tr} traslados pasan a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (primera en línea {primero.get('linea')})."
+            )
+            tit_tr = f"Traslado bajo por objeto ({peor_h:.2f} mm de holgura)"
+        else:
+            pref_tr = f"{n_tr} traslado(s) cruzan a < 1.0 mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')})."
+            tit_tr = "Traslado bajo entre piezas"
+        avisos_r1.append({
+            "codigo": "TRASLADO_BAJO_POR_OBJETO",
+            "severidad": "ROJO",
+            "titulo": tit_tr,
+            "detalle": pref_tr,
+            "origen": "G-CODE",
+        })
 
     # R1.1 Abrasivo con latón
     por_slot = _abrasivos_por_slot(material_nombre, meta)
@@ -1914,22 +2575,35 @@ def diagnosticar(
                 "origen": "G-CODE",
             })
 
-    # R1.5 Salto brusco de temperatura entre Capa 1 y cuerpo (>= 15 °C)
-    if t_c1 is not None and t_cuerpo is not None and abs(t_c1 - t_cuerpo) >= 15.0:
+    # R1.4b Conflicto multi-material: PLA en cama >= 75 °C (ej. ASA/ABS + PLA en la misma placa)
+    if "pla" in familias_activas and cama_c is not None and cama_c >= 75.0:
+        _subir_color("AMARILLO")
+        avisos_r1.append({
+            "codigo": "PLA_CAMA_ALTA_MULTIMATERIAL",
+            "severidad": "AMARILLO",
+            "titulo": f"PLA en cama a {cama_c:.0f} °C",
+            "detalle": "Cama ≥ 75 °C ablanda el PLA y eleva el riesgo de atasco o deformación (salvo uso exclusivo como interfaz de soporte).",
+            "origen": "G-CODE",
+        })
+
+    # R1.5 Salto brusco de temperatura entre Capa 1 y cuerpo (>= 20 °C; +5..15 °C es normal)
+    if t_c1 is not None and t_cuerpo is not None and abs(t_c1 - t_cuerpo) >= 20.0:
         _subir_color("AMARILLO")
         avisos_r1.append({
             "codigo": "SALTO_TERMICO_C1_C2",
             "severidad": "AMARILLO",
             "titulo": f"Salto térmico Capa 1 → cuerpo ({t_c1:.0f} → {t_cuerpo:.0f} °C)",
-            "detalle": "Diferencia ≥ 15 °C: las primeras capas del cuerpo se imprimen mientras la boquilla sigue ajustando.",
+            "detalle": "Diferencia ≥ 20 °C: las primeras capas del cuerpo se imprimen mientras la boquilla sigue ajustando.",
             "origen": "G-CODE",
         })
 
-    # R1.6 Pressure Advance extremo (> 0.12 suele ser valor de Bowden puesto por error en directo)
+    # R1.6 Pressure Advance extremo en extrusor directo (se omite si retracción >= 3 mm sugiere Bowden)
     pa_hab_raw = str(meta.get("pa_habilitado") or "").strip().lower()
     pa_activo = pa_hab_raw in ("1", "true", "yes", "on")
     pa_val = meta.get("pa_valor")
-    if pa_activo and pa_val is not None and pa_val > 0.12:
+    retraccion_val = meta.get("retraccion_mm")
+    es_posible_bowden = retraccion_val is not None and retraccion_val >= 3.0
+    if pa_activo and pa_val is not None and pa_val > 0.12 and not es_posible_bowden:
         _subir_color("AMARILLO")
         avisos_r1.append({
             "codigo": "PA_ALTO_POSIBLE_BOWDEN",
@@ -1939,18 +2613,28 @@ def diagnosticar(
             "origen": "G-CODE",
         })
 
-    # R1.7 Ventilador de capa vs. polímero (ASA/ABS con ventilador alto o PLA sin ventilador)
+    # R1.7 Ventilador constante vs. polímero (usa fan_min_pct para no confundir con ráfagas en puentes/voladizos)
     fan_min = meta.get("fan_min_pct")
     fan_max = meta.get("fan_max_pct")
-    if familia_mat in MATERIALES_CAMARA and fan_max is not None and fan_max > 45.0:
-        _subir_color("AMARILLO")
-        avisos_r1.append({
-            "codigo": "VENTILADOR_ALTO_TECNICO",
-            "severidad": "AMARILLO",
-            "titulo": f"Ventilador hasta {fan_max:.0f} % en {familia_mat.upper()}",
-            "detalle": "Enfriamiento alto en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.",
-            "origen": "G-CODE",
-        })
+    if familia_mat in MATERIALES_CAMARA:
+        if fan_min is not None and fan_min > 35.0:
+            _subir_color("AMARILLO")
+            avisos_r1.append({
+                "codigo": "VENTILADOR_ALTO_TECNICO",
+                "severidad": "AMARILLO",
+                "titulo": f"Ventilador constante en {fan_min:.0f} % para {familia_mat.upper()}",
+                "detalle": "Enfriamiento constante > 35 % en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.",
+                "origen": "G-CODE",
+            })
+        elif fan_min is None and fan_max is not None and fan_max > 55.0:
+            _subir_color("AMARILLO")
+            avisos_r1.append({
+                "codigo": "VENTILADOR_ALTO_TECNICO",
+                "severidad": "AMARILLO",
+                "titulo": f"Ventilador hasta {fan_max:.0f} % en {familia_mat.upper()}",
+                "detalle": "Verifica que este enfriamiento sólo aplique a puentes/voladizos y no a capas normales.",
+                "origen": "G-CODE",
+            })
     elif familia_mat == "pla" and fan_max is not None and fan_max <= 0.0:
         _subir_color("AMARILLO")
         avisos_r1.append({
@@ -1961,7 +2645,7 @@ def diagnosticar(
             "origen": "G-CODE",
         })
 
-    # R1.8 Pico real de flujo del slice rozando el techo configurado del perfil (>= 90 %)
+    # R1.8 Perfil de flujo del slice: registra capas donde Orca topa velocidad (>= 92 % del límite) sin alarma redundante
     serie_flujo_capas_pre: list[dict[str, Any]] = []
     pico_max_slice = None
     capa_pico_max = None
@@ -1976,45 +2660,53 @@ def diagnosticar(
                 capa_pico_max = c_idx
 
     flujo_lim_meta = hw.get("flujo_perfil_normal_mm3s") or meta.get("flujo_max_perfil_mm3s")
+    capas_topadas_lista: list[int] = []
     capas_exceso_lista: list[int] = []
     if flujo_lim_meta and flujo_lim_meta > 0:
+        capas_topadas_lista = [
+            int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) >= float(flujo_lim_meta) * 0.92
+        ]
         capas_exceso_lista = [
-            int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) > float(flujo_lim_meta)
+            int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) > float(flujo_lim_meta) * 1.15
         ]
     capas_exceso_inicio = min(capas_exceso_lista) if capas_exceso_lista else None
     capas_exceso_fin = max(capas_exceso_lista) if capas_exceso_lista else None
+    capas_topadas_inicio = min(capas_topadas_lista) if capas_topadas_lista else None
+    capas_topadas_fin = max(capas_topadas_lista) if capas_topadas_lista else None
     exceso_pct = (
         round(((pico_max_slice - flujo_lim_meta) / flujo_lim_meta) * 100.0, 1)
-        if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta)
+        if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta * 1.15)
         else None
     )
 
+    # Sólo alertar si el G-code supera en > 15 % el límite declarado (ej. desajuste multi-slot o posprocesado)
     if not es_prueba_flujo and pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0:
-        pct_pico_lim = (pico_max_slice / flujo_lim_meta) * 100.0
-        if pct_pico_lim >= 90.0:
+        if pico_max_slice > flujo_lim_meta * 1.15:
             _subir_color("AMARILLO")
             avisos_r1.append({
-                "codigo": "PICO_FLUJO_CERCA_TECHO",
+                "codigo": "FLUJO_SOBRE_LIMITE_PERFIL",
                 "severidad": "AMARILLO",
                 "categoria": "HALLAZGO",
-                "titulo": f"Pico de flujo en capa {capa_pico_max}: {pico_max_slice:.1f} / {flujo_lim_meta:.1f} mm³/s ({pct_pico_lim:.0f} %)",
-                "detalle": "Esta pieza roza o supera el techo de flujo de tu perfil; reduce velocidad o verifica con Max Flowrate.",
+                "titulo": f"Flujo en G-code ({pico_max_slice:.1f} mm³/s) supera el límite declarado ({flujo_lim_meta:.1f})",
+                "detalle": "OrcaSlicer normalmente limita el flujo al perfil; revisa el límite por slot activo o scripts de posprocesado.",
                 "origen": "G-CODE",
             })
 
     # Asegurar categoría en cada aviso y ordenar: ROJO > HALLAZGO cuantificado > otros HALLAZGO > FALTANTE
     _prio_codigo = {
-        "BOQUILLA_LATON_ABRASIVO": 0,
-        "CAPA_EXCEDE_BOQUILLA": 1,
-        "CAMA_FRIA_MATERIAL_TECNICO": 2,
-        "PICO_FLUJO_CERCA_TECHO": 3,
-        "BOQUILLA_CAPA1_FUERA_RANGO": 4,
-        "BOQUILLA_CUERPO_FUERA_RANGO": 5,
-        "SALTO_TERMICO_C1_C2": 6,
-        "VENTILADOR_ALTO_TECNICO": 7,
-        "VENTILADOR_APAGADO_PLA": 8,
-        "PA_ALTO_POSIBLE_BOWDEN": 9,
-        "CAPA_ALTA_BOQUILLA": 10,
+        "TRASLADO_BAJO_POR_OBJETO": 0,
+        "BOQUILLA_LATON_ABRASIVO": 1,
+        "CAPA_EXCEDE_BOQUILLA": 2,
+        "CAMA_FRIA_MATERIAL_TECNICO": 3,
+        "PLA_CAMA_ALTA_MULTIMATERIAL": 4,
+        "FLUJO_SOBRE_LIMITE_PERFIL": 5,
+        "BOQUILLA_CAPA1_FUERA_RANGO": 6,
+        "BOQUILLA_CUERPO_FUERA_RANGO": 7,
+        "SALTO_TERMICO_C1_C2": 8,
+        "VENTILADOR_ALTO_TECNICO": 9,
+        "VENTILADOR_APAGADO_PLA": 10,
+        "PA_ALTO_POSIBLE_BOWDEN": 11,
+        "CAPA_ALTA_BOQUILLA": 12,
         "CAMARA_NO_DEFINIDA": 50,
     }
     for av in avisos_r1:
@@ -2027,10 +2719,36 @@ def diagnosticar(
         )
     )
 
+    # Detectar si la impresión en CSV se detuvo antes de completar (respetando estado explícito del CSV)
+    tot_capas_gcode = int(analisis_gcode.get("total_capas_gcode") or 0)
+    capa_max_csv = telemetria.get("capa_max_vista") if tiene_tel else None
+    prog_max_csv = telemetria.get("progreso_max_pct") if tiene_tel else None
+    estado_final_csv = telemetria.get("estado_final_csv") if tiene_tel else None
+    if not tiene_tel:
+        impresion_detenida = False
+    elif estado_final_csv == "CANCELADO":
+        impresion_detenida = True
+    elif estado_final_csv == "COMPLETADO":
+        impresion_detenida = False
+    else:
+        impresion_detenida = bool(
+            (capa_max_csv is not None and tot_capas_gcode > 0 and capa_max_csv < tot_capas_gcode * 0.90)
+            or (prog_max_csv is not None and prog_max_csv < 92.0)
+        )
+
     # ------------------------------------------------------------------
     # R2: PERFIL VS TOPE DE FLUJO + TECHOS CALIDAD (70%) / VELOCIDAD (86%)
     # ------------------------------------------------------------------
     altura_mm = med.get("altura_mm")
+    altura_origen = "DECLARADO" if altura_mm is not None else None
+    altura_detenida_mm = None
+    if es_prueba_flujo and impresion_detenida and capa_max_csv is not None:
+        z_lookup = {int(cp["capa"]): cp.get("z_mm") for cp in (analisis_gcode.get("capas_plan") or []) if cp.get("z_mm")}
+        z_stop = z_lookup.get(int(capa_max_csv))
+        if z_stop is not None and z_stop > 0:
+            # Referencia de última capa vista en CSV: NO inventa falla de flujo sin confirmación con vernier.
+            altura_detenida_mm = round(float(z_stop), 2)
+
     tope_sano = med.get("tope_sano_mm3s")
     falla_flujo = None
     res_altura = None
@@ -2101,11 +2819,34 @@ def diagnosticar(
     if estado_perfil_flujo != "NO_EVALUABLE" or tope_sano is not None:
         reglas_activas.append("R2")
 
-    # R5: Ritmo / Ejes
+    # R5: Ritmo / Ejes (distingue impresión detenida antes vs estimación alta del laminador)
     if tiene_tel:
         dur_real = telemetria.get("duracion_activa_s")
         dur_plan = analisis_gcode.get("duracion_planeada_s")
-        if dur_real and dur_plan and dur_real > 0 and dur_plan > 0 and not telemetria.get("tuvo_pausa"):
+        if impresion_detenida:
+            val_det = (
+                f"Capa {capa_max_csv}/{tot_capas_gcode}"
+                if (capa_max_csv is not None and tot_capas_gcode > 0)
+                else (f"{prog_max_csv:.0f} %" if prog_max_csv is not None else "Incompleta")
+            )
+            dur_nota = (
+                f" ({dur_real:.0f} s reales vs. {dur_plan:.0f} s est.)"
+                if (dur_real and dur_plan)
+                else ""
+            )
+            z_nota = (
+                f" Última capa en Z ≈ {altura_detenida_mm:.1f} mm; confirma la altura de falla con el vernier."
+                if altura_detenida_mm is not None
+                else ""
+            )
+            nodo_ritmo = {
+                "estado": "INFO",
+                "etiqueta": "Detenida antes",
+                "valor": val_det,
+                "detalle": f"La sesión terminó antes de la última capa{dur_nota}; el tiempo total no se compara.{z_nota}",
+                "origen": "MEDIDO",
+            }
+        elif dur_real and dur_plan and dur_real > 0 and dur_plan > 0 and not telemetria.get("tuvo_pausa"):
             # razón = plan / real (1.0 = exacto; < 0.95 = real tardó > 5 % más)
             razon_cruda = dur_plan / dur_real
             razon_ritmo = round(razon_cruda, 3)
@@ -2121,13 +2862,18 @@ def diagnosticar(
                     "origen": "MEDIDO",
                 }
             elif razon_cruda > 1.2:
+                capas_pref = (
+                    f"Última capa en CSV: {capa_max_csv}/{tot_capas_gcode}. "
+                    if (capa_max_csv and tot_capas_gcode)
+                    else ""
+                )
                 nodo_ritmo = {
-                    "estado": "OK",
-                    "etiqueta": "Más rápido que plan",
-                    "valor": f"{pct_real:.0f} % del plan",
+                    "estado": "INFO",
+                    "etiqueta": "Estimación alta",
+                    "valor": f"{dur_real:.0f} s vs {dur_plan:.0f} s est.",
                     "detalle": (
-                        f"{dur_real:.0f} s reales vs. {dur_plan:.0f} s planeados (plan/real = {pct_real:.0f} %). "
-                        "Terminó más rápido de lo estimado, sin cuello cinemático."
+                        f"{capas_pref}Tiempo activo {dur_real:.0f} s frente a {dur_plan:.0f} s estimados por el laminador; "
+                        "revisa aceleración/jerk declarados en el perfil."
                     ),
                     "origen": "MEDIDO",
                 }
@@ -2153,8 +2899,9 @@ def diagnosticar(
         peor_delta = float(telemetria.get("caida_peor_delta_c") or 0.0)
         b_min = telemetria.get("boquilla_cuerpo_min_c")
         b_max = telemetria.get("boquilla_cuerpo_max_c")
+        desv_real_max = telemetria.get("boquilla_desvio_max_c")
         desv_p95 = telemetria.get("boquilla_desvio_p95_c")
-        desv_max = desv_p95 if desv_p95 is not None else telemetria.get("boquilla_desvio_max_c")
+        desv_max = desv_real_max if desv_real_max is not None else desv_p95
 
         if caida_sost:
             reglas_activas.append("R3")
@@ -2184,12 +2931,20 @@ def diagnosticar(
                 "detalle": "Oscilación térmica ≥ 3 °C fuera de rampa; revisar PID o corrientes de aire.",
                 "origen": "MEDIDO",
             }
-        elif b_min is not None and b_max is not None:
+        elif b_min is not None and b_max is not None and desv_max is not None:
             nodo_calentador = {
                 "estado": "OK",
                 "etiqueta": "Firme",
                 "valor": f"{b_min:.0f}–{b_max:.0f} °C",
                 "detalle": f"Desvío máximo {desv_max:.1f} °C contra objetivo.",
+                "origen": "MEDIDO",
+            }
+        elif b_min is not None and b_max is not None:
+            nodo_calentador = {
+                "estado": "NO_EVALUABLE",
+                "etiqueta": "En transición",
+                "valor": f"{b_min:.0f}–{b_max:.0f} °C",
+                "detalle": "Todas las muestras ocurrieron durante un cambio de temperatura objetivo; faltan lecturas estables.",
                 "origen": "MEDIDO",
             }
 
@@ -2203,7 +2958,7 @@ def diagnosticar(
                 "severidad": "AMARILLO",
                 "categoria": "HALLAZGO",
                 "titulo": f"Cámara medida {cam_med:.0f} °C (ref. {familia_mat.upper()} ≥ {cam_ref:.0f} °C)",
-                "detalle": "Límite mecánico honesto: las propiedades de hoja técnica suelen requerir cámara caliente.",
+                "detalle": "Cámara bajo referencia: la adhesión entre capas puede quedar por debajo de la hoja técnica.",
                 "origen": "MEDIDO",
             })
             if peor_r1 == "VERDE":
@@ -2238,15 +2993,14 @@ def diagnosticar(
     elif tope_sano is not None and tiene_tel and nodo_calentador["estado"] == "OK" and (razon_ritmo is None or razon_ritmo >= UMBRAL_RITMO_MIN):
         reglas_activas.append("R4")
         etq_mat = "acero endurecido" if _es_acero_endurecido(boquilla_mat) else (boquilla_mat or "boquilla actual")
-        ejes = " y sin freno de ejes" if razon_ritmo is not None else ""
         evidencia = f"La falla en {falla_flujo:.1f} mm³/s" if falla_flujo is not None else "El tope medido"
         cuello = {
             "tipo": "ZONA_FUSION_BOQUILLA",
             "regla": "R4",
             "severidad": "AMARILLO",
-            "titulo": f"Límite de fusión en {etq_mat} ({tope_sano:.1f} mm³/s)",
-            "resumen": f"Calentador firme ({nodo_calentador['valor']}){ejes}. {evidencia} apunta a la zona de fusión.",
-            "accion": f"Usa {flujo_calidad:.1f} mm³/s para Calidad o {flujo_velocidad:.1f} mm³/s para Velocidad en OrcaSlicer.",
+            "titulo": f"Posible límite de fusión / extrusor ({tope_sano:.1f} mm³/s)",
+            "resumen": f"Sin caída térmica sostenida en calentador ({nodo_calentador['valor']}). {evidencia} apunta a zona de fusión o patinamiento de extrusor en {etq_mat}.",
+            "accion": f"Punto de partida sugerido: {flujo_calidad:.1f} mm³/s (70 %) o {flujo_velocidad:.1f} mm³/s (86 %) en OrcaSlicer (objetivo ajustable).",
         }
         nodo_boquilla = {
             "estado": "AVISO",
@@ -2290,12 +3044,14 @@ def diagnosticar(
         }
     else:
         _acciones_r1 = {
+            "TRASLADO_BAJO_POR_OBJETO": "Sube Z-hop (> 1.0 mm) o revisa el orden de impresión por objeto antes de enviar a impresora.",
             "BOQUILLA_LATON_ABRASIVO": "Cambia a boquilla de acero endurecido en tu impresora y perfil antes de imprimir.",
             "CAPA_EXCEDE_BOQUILLA": "Baja la altura de capa a ≤ 75 % del diámetro de la boquilla.",
             "CAMA_FRIA_MATERIAL_TECNICO": "Sube la temperatura de cama según la hoja técnica del polímero.",
-            "PICO_FLUJO_CERCA_TECHO": "Reduce la velocidad en esas capas o verifica el límite con Max Flowrate.",
-            "SALTO_TERMICO_C1_C2": "Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 15 °C).",
-            "VENTILADOR_ALTO_TECNICO": "Baja el ventilador de capa a ≤ 45 % para reducir warping y mejorar unión.",
+            "PLA_CAMA_ALTA_MULTIMATERIAL": "Confirma si el PLA sólo se usa como interfaz de soporte o baja la cama para evitar atasco.",
+            "FLUJO_SOBRE_LIMITE_PERFIL": "Revisa el límite volumétrico de cada slot activo o scripts de posprocesado.",
+            "SALTO_TERMICO_C1_C2": "Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 20 °C).",
+            "VENTILADOR_ALTO_TECNICO": "Baja el ventilador constante de capa a ≤ 35 % para reducir warping y mejorar unión.",
             "VENTILADOR_APAGADO_PLA": "Activa el ventilador de capa en PLA para evitar voladizos deformados.",
             "PA_ALTO_POSIBLE_BOWDEN": "Confirma si usas extrusor directo; en directo el PA suele estar entre 0.02 y 0.08.",
             "CAMARA_NO_DEFINIDA": "Declara temperatura de cámara o precalienta el recinto para minimizar warping.",
@@ -2366,13 +3122,17 @@ def diagnosticar(
     }
 
     limites = [
-        "Replix Check mide y diagnostica el proceso; no certifica ni garantiza resistencia mecánica de piezas.",
-        "Los techos de Calidad (70 %) y Velocidad (86 %) son reglas prácticas iniciales (origen: DERIVADO).",
+        "Replix Check analiza el G-code y la telemetría adjunta; no certifica ni garantiza resistencia mecánica.",
+        "Los porcentajes de Calidad (70 %) y Velocidad (86 %) son puntos de partida editables.",
     ]
     if not tiene_tel:
-        limites.append("Evaluado en Capa 1 (sólo G-code): sin telemetría térmica ni de ritmo en vivo.")
+        limites.append("Evaluado sólo con G-code (sin CSV de telemetría térmica ni de tiempos reales).")
     if altura_mm is not None:
         limites.append("La altura de falla proviene de medición declarada por el operador (vernier/inspección visual).")
+    elif altura_detenida_mm is not None:
+        limites.append(
+            f"La sesión se detuvo cerca de Z={altura_detenida_mm:.1f} mm; confirma con vernier dónde empezaron los defectos antes de fijar un tope."
+        )
 
     # Serie de flujo por capa del G-code laminado (ya calculada en R1.8)
     serie_flujo_capas = serie_flujo_capas_pre
@@ -2448,6 +3208,8 @@ def diagnosticar(
             "tope_sano_mm3s": tope_sano,
             "falla_mm3s": falla_flujo,
             "altura_vernier_mm": altura_mm,
+            "altura_detenida_mm": altura_detenida_mm,
+            "altura_origen": altura_origen,
             "calidad_mm3s": flujo_calidad,
             "velocidad_mm3s": flujo_velocidad,
             "perfil_actual_mm3s": flujo_perfil_ref,
@@ -2478,6 +3240,9 @@ def diagnosticar(
             "pico_p98_mm3s": analisis_gcode.get("flujo_pico_p98_mm3s"),
             "pico_max_mm3s": round(pico_max_slice, 2) if pico_max_slice is not None else None,
             "capa_pico_max": capa_pico_max,
+            "capas_topadas_inicio": capas_topadas_inicio,
+            "capas_topadas_fin": capas_topadas_fin,
+            "capas_topadas_total": len(capas_topadas_lista),
             "capas_exceso_inicio": capas_exceso_inicio,
             "capas_exceso_fin": capas_exceso_fin,
             "capas_exceso_total": len(capas_exceso_lista),
@@ -2530,15 +3295,18 @@ def _ajustar_ritmo_heredado(datos: dict[str, Any]) -> dict[str, Any]:
     real, plan = map(int, tiempos.groups())
     if not real or plan <= 1.2 * real:
         return datos
-    valor = f"{real} s vs {plan} s"
+    valor = f"{real} s vs {plan} s est."
     actualizado = dict(
-        ritmo, etiqueta="Más rápido que plan", valor=valor,
-        detalle=f"{real} s reales vs. {plan} s planeados. Sin cuello cinemático.",
+        ritmo,
+        estado="INFO",
+        etiqueta="Estimación alta",
+        valor=valor,
+        detalle=f"Terminó en {real} s frente a {plan} s estimados por el laminador; revisa aceleración/jerk declarados.",
     )
     salida = dict(datos, componentes=dict(componentes, ritmo=actualizado))
     cuello = datos.get("cuello_botella") or {}
     if cuello.get("tipo") == "ZONA_FUSION_BOQUILLA":
-        resumen = re.sub(patron, valor, cuello.get("resumen") or "").replace("y ritmo cumplido", "y sin freno de ejes")
+        resumen = re.sub(patron, valor, cuello.get("resumen") or "").replace("y ritmo cumplido", "sin caída térmica")
         resumen = resumen.replace("); la falla en ", "). La falla en ")
         salida["cuello_botella"] = dict(cuello, resumen=resumen)
     return salida
@@ -2566,7 +3334,7 @@ _PLANTILLA_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Replix Check — __TITULO__</title>
+<title>Replix Check | __TITULO__</title>
 <style>
 :root {
   --brand-green: #10B981;
@@ -2928,9 +3696,17 @@ h1.hero-title {
   transform: translateX(-50%); height: 6px; width: 1.5px; background: var(--excess);
 }
 .pl-safe { color: var(--safe); font-weight: 650; }
+.margin-wrap {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 7px;
+  background: var(--soft); border: 1px solid var(--rule); font-size: 12px; color: var(--muted);
+}
+.margin-in {
+  width: 44px; padding: 2px 4px; border: 1px solid var(--outline); border-radius: 5px;
+  background: var(--panel); color: var(--ink); font: inherit; font-weight: 700; text-align: center;
+}
 .pl-limit, .pl-fail {
   background: var(--page); border: 1px solid var(--outline); padding: 3px 7px;
-  border-radius: 6px; font-size: max(12px, 1em); font-weight: 700;
+  border-radius: 6px; font-size: max(12px, 1em); font-weight: 700; pointer-events: none;
 }
 .pl-limit { right: 0; }
 .pl-fail { bottom: calc(100% + 5px); color: var(--hot); transform: translateX(-50%); }
@@ -3274,6 +4050,10 @@ h1.hero-title {
               <button id="btn-gq" type="button" class="mode-pill" onclick="setGoal('quality')"></button>
               <button id="btn-gs" type="button" class="mode-pill" onclick="setGoal('speed')"></button>
             </div>
+            <label id="margin-wrap" class="margin-wrap hidden" for="pct-margin">
+              <span id="lbl-margin"></span>
+              <input id="pct-margin" class="margin-in mono" type="number" min="50" max="95" step="1" value="86" oninput="onMarginInput(this.value)" />%
+            </label>
             <button id="btn-copy" type="button" class="copy-btn" onclick="copyOrca()">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.3" y="8.3" width="13" height="13" rx="2.3"/><path d="M15.7 5V4.9a2.2 2.2 0 0 0-2.2-2.2H4.9a2.2 2.2 0 0 0-2.2 2.2v8.6a2.2 2.2 0 0 0 2.2 2.2H5"/></svg>
               <span id="copy-label" aria-live="polite"></span>
@@ -3284,6 +4064,13 @@ h1.hero-title {
       </section>
 
       <aside class="side-col" aria-label="Revisión física">
+        <section id="sec-telemetry" class="side-section hidden">
+          <h2 class="flex side-h2"><span id="lbl-telemetry"></span></h2>
+          <ul id="list-telemetry" class="clean-list"></ul>
+        </section>
+
+        <hr id="hr-telemetry" class="side-hr hidden" />
+
         <section class="side-section">
           <h2 class="flex side-h2"><span id="lbl-findings"></span> <span id="cnt-findings" class="count-pill">0</span></h2>
           <ul id="list-findings" class="clean-list"></ul>
@@ -3296,7 +4083,7 @@ h1.hero-title {
           <ul id="list-missing" class="clean-list unknown"></ul>
         </section>
 
-        <hr class="side-hr" />
+        <hr id="hr-chips" class="side-hr" />
 
         <dl id="quick-chips" class="phys-dl" aria-label="Parámetros físicos"></dl>
       </aside>
@@ -3545,24 +4332,29 @@ const I18N = {
     noLayersYet: "Sin G-code aún",
     statusFix: "Corrige antes de imprimir",
     statusCheck: "Revisar antes de imprimir",
-    statusOk: "Listo para imprimir",
+    statusOk: "Pre-vuelo correcto",
     statusProfile: "Perfil activo · Aún sin G-code",
     statusProfileRisk: "Perfil activo · Corrige antes de laminar",
     statusMaxFlow: "Calibración · Flujo máximo",
-    statusLayer2: "G-code vs. Impresión real",
-    heroFlowHigh: "Flujo volumétrico alto",
-    heroFlowNear: "Flujo cerca del límite",
-    heroOkTitle: "Pre-vuelo sin riesgos físicos",
+    statusLayer2: "G-code vs. Telemetría CSV",
+    heroFlowHigh: "Flujo por encima del límite declarado",
+    heroFlowNear: "Flujo en el techo del perfil",
+    heroOkTitle: "Pre-vuelo sin conflictos",
     heroProfileOk: "Perfil activo sin conflictos",
-    findingFlowTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, con un límite de <strong>{lim} mm³/s</strong>.",
+    findingFlowTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, dentro de tu límite de <strong>{lim} mm³/s</strong>.",
+    findingFlowOverTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, por encima del límite declarado de <strong>{lim} mm³/s</strong>.",
+    findingFlowCappedTpl: "Pico de <strong>{pico} mm³/s</strong> (Orca topa velocidad cerca del límite de <strong>{lim} mm³/s</strong> en {n} capas).",
     findingLayerSingle: "la <strong>capa {a}</strong>",
     findingLayerRange: "las <strong>capas {a}–{b}</strong>",
-    adviceFlow: "<b>Reduce la velocidad</b> en esas capas o verifica el límite con Max Flowrate.",
-    adviceFlowOk: "<b>Margen seguro:</b> tu slice corre debajo del límite configurado del perfil.",
-    adviceProfileOk: "<b>Siguiente paso:</b> lamina una pieza en OrcaSlicer o abre un .gcode para graficar el flujo por capa.",
+    adviceFlow: "<b>Revisa el límite por slot</b> o scripts de posprocesado que puedan alterar velocidades.",
+    adviceFlowOk: "<b>Dentro del perfil:</b> el flujo del G-code corre debajo del techo configurado.",
+    adviceFlowCapped: "<b>Techo activo:</b> si quieres imprimir más rápido, valida tu boquilla con Calibration → Max Flowrate.",
+    adviceProfileOk: "<b>Siguiente paso:</b> lamina una pieza en OrcaSlicer o abre un .gcode para revisar traslados y flujo.",
     limitLabel: "Límite perfil",
     cleanCeiling: "Tope sano",
     goalBase: "del tope sano",
+    marginLbl: "Objetivo",
+    telemetryH: "Telemetría CSV",
     measureFirst: "Marca la altura de la primera falla para calcular el tope sano.",
     noCleanStep: "Falló el primer escalón. Repite la prueba con un flujo inicial menor.",
     nozzleHelp: "Ver cómo cambiar boquilla",
@@ -3606,7 +4398,7 @@ const I18N = {
     chartTabFlow: "Flujo / Escalones",
     footReadOnly: "Sólo lectura",
     footParams: "parámetros leídos",
-    footZeroFake: "Cero datos inventados",
+    footZeroFake: "100 % offline · Apache-2.0",
     footLoc: "México",
     limitsTitle: "Evidencia, reglas aplicadas y límites (sólo lectura)",
     rulesLbl: "Reglas",
@@ -3615,33 +4407,33 @@ const I18N = {
     readingProf: "Leyendo perfil vivo...",
     ready: "Listo",
     pipeTipHtml: "Automático sin popups (1 sola vez): activa <code>Process (Avanzado) → Others → Slicing pipeline → Replix Check</code> y cada <b>Slice plate</b> aparecerá solo aquí.",
-    guideTitle: "Cómo usar Replix Check — 3 pasos simples",
+    guideTitle: "Cómo usar Replix Check (3 pasos)",
     guideSub: "Sólo lectura · 0 permisos extra · nunca modifica tu G-code ni tu impresora",
     guideSteps: [
-      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo automático al laminar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (o usa Abrir G-code).", app: "Revisa boquilla, material realmente extruido, PA, ventilador, salto térmico y grafica el flujo por capa contra tu límite." },
-      { n: "2", tag: "Calibración", title: "Prueba de Flujo Máximo", you: "Lamina Calibration → Max Flowrate y desliza el Vernier a la altura donde inició la falla.", app: "Calcula tu tope físico real y entrega techos de Calidad (70 %) y Velocidad (86 %) listos para copiar." },
-      { n: "3", tag: "Opcional · CSV / PDF", title: "G-code vs. Impresión real", you: "Desde Opciones adjunta tu CSV real (opcional) o descarga tu Mini Ficha Carta con PDF.", app: "Separa si tu cuello real fue caída del calentador, límite de fusión de boquilla o aceleración/ejes." }
+      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo al laminar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (o usa Abrir G-code).", app: "Revisa traslados bajos por objeto, compatibilidad de boquilla, cama en multi-material, ventilador constante y PA." },
+      { n: "2", tag: "Calibración", title: "Prueba de Flujo Máximo", you: "Lamina Calibration → Max Flowrate y desliza el Vernier a la altura donde inició el defecto.", app: "Calcula el último escalón sano y sugiere un margen editable (70 % o 86 %) listo para copiar a OrcaSlicer." },
+      { n: "3", tag: "Opcional · CSV / PDF", title: "G-code vs. Telemetría CSV", you: "Desde Opciones adjunta un CSV de tu impresora (incluye script para Moonraker/Klipper) o imprime hoja PDF.", app: "Compara temperatura real y duración contra el plan para distinguir caídas de calentador vs. zona de fusión." }
     ],
-    commTitle: "Comunidad 3DREPLIX® — Datos reales y sugerencias",
+    commTitle: "Comunidad 3DREPLIX® · Sugerencias",
     commSub: "100 % offline · sin internet · Cuautitlán Izcalli, México",
-    commLeftH: "1. Paquete anónimo de esta lectura (opt-in)",
-    commLeftDesc: "Cero nombres de archivo, cero STL, cero IPs ni claves. Sólo física medida para afinar las reglas deterministas.",
+    commLeftH: "1. Resumen anónimo de esta lectura (opcional)",
+    commLeftDesc: "Sin nombres de archivo, sin STL ni IPs. Sólo parámetros y mediciones si decides compartir un caso.",
     commOutLbl: "¿Cómo salió esta impresión?",
     commOutcomes: [["ok","Salió bien ✓"],["underextrusion","Subextrusión"],["warping","Warping / despegue"],["thermal_drop","Caída térmica"],["other","Otro / sólo pre-vuelo"]],
-    commWishLbl: "¿Qué parámetro o falla te gustaría que Replix Check mida?",
-    commWishPh: "Ej.: tiempo mínimo por capa, VFA, retracción en PETG, puentes...",
+    commWishLbl: "¿Qué parámetro o falla te gustaría que Replix Check revise?",
+    commWishPh: "Ej.: traslados por objeto, tiempo mínimo por capa, retracción en PETG...",
     commCopyBtn: "Copiar JSON anónimo",
     commDlBtn: "Descargar .json",
-    commRightH: "2. Habla directo con el creador",
-    commRightDesc: "Replix Check no usa IA que adivina: se construye con pruebas físicas y comentarios reales de talleres y makers.",
-    commIgLbl: "Instagram (DM rápido / fotos)",
-    commMailLbl: "Correo (enviar JSON o feedback)",
-    commWebLbl: "Replix Core & Pasaporte Digital",
+    commRightH: "2. Contacto directo",
+    commRightDesc: "Nacido en el taller 3DREPLIX como la versión abierta y offline de las reglas de pre-vuelo de Replix Core.",
+    commIgLbl: "Instagram",
+    commMailLbl: "Correo (issues o feedback)",
+    commWebLbl: "3DREPLIX / Replix Core",
     commCopyShort: "Copiar",
-    commPrivacy: "Privacidad garantizada: este plugin no tiene acceso a internet (Low risk). Nada sale de tu PC salvo que tú lo envíes manualmente.",
+    commPrivacy: "Sin acceso a internet (Low risk en OrcaCloud). Nada sale de tu PC salvo que tú lo copies o envíes manualmente.",
     compHeater: "Calentador",
     compNozzle: "Boquilla",
-    compRhythm: "Ritmo / Ejes",
+    compRhythm: "Duración / Ritmo",
     compEnv: "Perfil / Entorno",
     chartObj: "Objetivo",
     chartLimit: "Límite perfil",
@@ -3649,22 +4441,22 @@ const I18N = {
     chartLayers: "capas",
     chartLayerPrefix: "Capa ",
     chartEmpty: "Abre un archivo G-code para ver la curva de flujo por capa.",
-    pdfDocTitle: "REPLIX CHECK · MINI FICHA DE PRE-VUELO",
-    pdfDocSub: "Análisis determinista de G-code (sólo lectura · cero datos inventados)",
+    pdfDocTitle: "REPLIX CHECK · FICHA DE PRE-VUELO",
+    pdfDocSub: "Resumen local de G-code y calibración (sólo lectura · impresión vía navegador)",
     pdfKpiFlow: "FLUJO / TOPE",
     pdfKpiProfile: "LÍMITE PERFIL",
     pdfKpiTemp: "PLAN TÉRMICO",
     pdfKpiPhys: "AJUSTES FÍSICOS",
     pdfSecChart: "Curva de flujo / proceso",
-    pdfSecTable: "Verificaciones físicas y origen del dato",
+    pdfSecTable: "Verificaciones y origen del dato",
     pdfColCheck: "Verificación",
     pdfColStatus: "Estado",
     pdfColVal: "Valor / Hallazgo",
     pdfColOrigin: "Origen",
     pdfFootCheckT: "Replix Check (este reporte)",
-    pdfFootCheckB: "Diagnóstico local de pre-vuelo y calibración. Sin firma criptográfica; no certifica ni garantiza resistencia mecánica.",
+    pdfFootCheckB: "Diagnóstico local de pre-vuelo y calibración. Sin firma; no certifica ni garantiza resistencia mecánica.",
     pdfFootCoreT: "Replix Core · 3DREPLIX® (México)",
-    pdfFootCoreB: "Telemetría en vivo capa por capa + trazabilidad de rollo + Pasaporte Digital firmado ECDSA P-256 y RFC 3161 · Cuautitlán Izcalli, México · 3dreplix.com · @3dreplix"
+    pdfFootCoreB: "Versión abierta de las reglas de pre-vuelo de nuestro taller · Cuautitlán Izcalli, México · 3dreplix.com · @3dreplix"
   },
   en: {
     openGcode: "Open G-code",
@@ -3685,24 +4477,29 @@ const I18N = {
     noLayersYet: "No G-code yet",
     statusFix: "Fix before printing",
     statusCheck: "Review before printing",
-    statusOk: "Ready to print",
+    statusOk: "Pre-flight passed",
     statusProfile: "Active profile · No G-code yet",
     statusProfileRisk: "Active profile · Fix before slicing",
     statusMaxFlow: "Calibration · Max Flowrate",
-    statusLayer2: "G-code vs. Real print",
-    heroFlowHigh: "High volumetric flow",
-    heroFlowNear: "Flow near profile limit",
-    heroOkTitle: "Pre-flight passed with no risks",
+    statusLayer2: "G-code vs. Printer CSV",
+    heroFlowHigh: "Flow exceeds declared profile cap",
+    heroFlowNear: "Flow riding profile cap",
+    heroOkTitle: "Pre-flight passed with no conflicts",
     heroProfileOk: "Active profile looks clean",
-    findingFlowTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, against a <strong>{lim} mm³/s</strong> limit.",
+    findingFlowTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, within your <strong>{lim} mm³/s</strong> profile cap.",
+    findingFlowOverTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, above the declared <strong>{lim} mm³/s</strong> cap.",
+    findingFlowCappedTpl: "Peak of <strong>{pico} mm³/s</strong> (Orca caps speed near <strong>{lim} mm³/s</strong> on {n} layers).",
     findingLayerSingle: "<strong>layer {a}</strong>",
     findingLayerRange: "<strong>layers {a}–{b}</strong>",
-    adviceFlow: "<b>Lower print speed</b> on those layers or verify your real ceiling with Max Flowrate.",
-    adviceFlowOk: "<b>Safe margin:</b> your sliced flow stays below your profile ceiling.",
-    adviceProfileOk: "<b>Next step:</b> slice a part in OrcaSlicer or open a .gcode to plot layer-by-layer volumetric flow.",
+    adviceFlow: "<b>Check per-slot limits</b> or post-processing scripts that may override volumetric speed.",
+    adviceFlowOk: "<b>Within profile cap:</b> sliced volumetric flow stays below your configured limit.",
+    adviceFlowCapped: "<b>Flow-capped slice:</b> if you want faster prints, check your real hotend limit with Max Flowrate.",
+    adviceProfileOk: "<b>Next step:</b> slice a part in OrcaSlicer or open a .gcode to inspect travels and flow.",
     limitLabel: "Profile limit",
     cleanCeiling: "Clean ceiling",
-    goalBase: "of the clean ceiling",
+    goalBase: "of clean ceiling",
+    marginLbl: "Target",
+    telemetryH: "Print telemetry (CSV)",
     measureFirst: "Set the first failure height to calculate the clean ceiling.",
     noCleanStep: "The first step failed. Repeat the test with a lower starting flow.",
     nozzleHelp: "How to fix nozzle",
@@ -3746,42 +4543,42 @@ const I18N = {
     chartTabFlow: "Flow / Steps",
     footReadOnly: "Read-only",
     footParams: "parameters read",
-    footZeroFake: "Zero fabricated data",
+    footZeroFake: "100% offline · Apache-2.0",
     footLoc: "Mexico",
-    limitsTitle: "Evidence, applied rules & limits (read-only)",
-    rulesLbl: "Rules",
+    limitsTitle: "Evidence, applied checks & limits (read-only)",
+    rulesLbl: "Checks",
     sessionLbl: "Session",
     noCsv: "No CSV",
     readingProf: "Reading live profile...",
     ready: "Ready",
     pipeTipHtml: "Auto-run with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code> and every <b>Slice plate</b> updates here automatically.",
-    guideTitle: "How to use Replix Check — 3 simple steps",
+    guideTitle: "How to use Replix Check (3 steps)",
     guideSub: "Read-only · 0 extra permissions · never modifies your G-code or printer",
     guideSteps: [
-      { n: "1", tag: "One-time · 0 popups", title: "Auto pre-flight on Slice", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (or click Open G-code).", app: "Checks nozzle compatibility, active filament slots, PA, fan, thermal jump, and plots layer flow vs. limit." },
-      { n: "2", tag: "Calibration", title: "Max Flowrate Test", you: "Slice Calibration → Max Flowrate and drag the Caliper slider to the failure height.", app: "Computes your real physical melt ceiling and gives Quality (70%) and Speed (86%) caps ready to copy." },
-      { n: "3", tag: "Optional · CSV / PDF", title: "G-code vs. Real print", you: "Open Options to attach a real telemetry CSV (optional) or save a 1-page Letter sheet via PDF.", app: "Separates heater drops, hotend melt-zone limits, and motion/acceleration bottlenecks." }
+      { n: "1", tag: "One-time · 0 popups", title: "Pre-flight on Slice", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (or click Open G-code).", app: "Checks sequential by-object low-clearance travels, nozzle wear, multi-material bed conflicts, steady fan, and PA." },
+      { n: "2", tag: "Calibration", title: "Max Flowrate Caliper", you: "Slice Calibration → Max Flowrate and drag the Caliper slider to the height where defects start.", app: "Finds the last clean step and lets you pick an adjustable margin (default 70% or 86%) to copy into OrcaSlicer." },
+      { n: "3", tag: "Optional · CSV / PDF", title: "G-code vs. Printer CSV", you: "Open Options to attach a printer telemetry CSV (includes a Moonraker/Klipper logger script) or print a 1-page PDF.", app: "Compares actual nozzle temps and runtime against the G-code plan to spot heater sag or early stops." }
     ],
-    commTitle: "3DREPLIX® Community — Real data & metric requests",
+    commTitle: "3DREPLIX® Community · Feedback",
     commSub: "100% offline · zero network · Cuautitlán Izcalli, Mexico",
-    commLeftH: "1. Anonymous physics snapshot (opt-in)",
-    commLeftDesc: "Zero filenames, zero STLs, zero IPs or secrets. Only measured physics to sharpen deterministic rules.",
+    commLeftH: "1. Anonymous print snapshot (opt-in)",
+    commLeftDesc: "No filenames, STLs, IPs, or secrets. Only measured parameters if you choose to share a case.",
     commOutLbl: "How did this print turn out?",
     commOutcomes: [["ok","Printed well ✓"],["underextrusion","Under-extrusion"],["warping","Warping / lift"],["thermal_drop","Thermal drop"],["other","Other / pre-flight only"]],
-    commWishLbl: "What parameter or failure should Replix Check measure next?",
-    commWishPh: "e.g., min layer time, VFA speed bands, PETG stringing, overhangs...",
+    commWishLbl: "What G-code or telemetry check should Replix Check add next?",
+    commWishPh: "e.g., by-object travels, min layer time, PETG retraction...",
     commCopyBtn: "Copy anonymous JSON",
     commDlBtn: "Download .json",
-    commRightH: "2. Talk directly with the founder",
-    commRightDesc: "Replix Check is not a guessing chatbot: it is built from real physical tests and workshop feedback.",
-    commIgLbl: "Instagram (quick DM / photos)",
-    commMailLbl: "Email (send JSON or feedback)",
-    commWebLbl: "Replix Core & Digital Passport",
+    commRightH: "2. Direct contact",
+    commRightDesc: "Open-source offline preview of the pre-flight checks we built for our shop workflow (Replix Core at 3DREPLIX).",
+    commIgLbl: "Instagram",
+    commMailLbl: "Email (issues or feedback)",
+    commWebLbl: "3DREPLIX / Replix Core",
     commCopyShort: "Copy",
-    commPrivacy: "Privacy guaranteed: zero internet access (Low risk). Nothing leaves your PC unless you manually share it.",
+    commPrivacy: "No internet access (Low risk on OrcaCloud). Nothing leaves your PC unless you manually copy or send it.",
     compHeater: "Heater",
     compNozzle: "Nozzle",
-    compRhythm: "Rhythm / Motion",
+    compRhythm: "Runtime",
     compEnv: "Profile / Env",
     chartObj: "Target",
     chartLimit: "Profile limit",
@@ -3790,21 +4587,21 @@ const I18N = {
     chartLayerPrefix: "Layer ",
     chartEmpty: "Open a G-code file to inspect the layer-by-layer volumetric flow curve.",
     pdfDocTitle: "REPLIX CHECK · PRE-FLIGHT SHEET",
-    pdfDocSub: "Deterministic G-code physics analysis (read-only · zero fabricated data)",
+    pdfDocSub: "Local G-code & calibration summary (read-only · browser Print to PDF)",
     pdfKpiFlow: "FLOW / CEILING",
     pdfKpiProfile: "PROFILE LIMIT",
     pdfKpiTemp: "THERMAL PLAN",
     pdfKpiPhys: "PHYSICAL SETTINGS",
     pdfSecChart: "Flow / process curve",
-    pdfSecTable: "Physical checks & data origin",
+    pdfSecTable: "Checks & data origin",
     pdfColCheck: "Check",
     pdfColStatus: "Status",
     pdfColVal: "Value / Finding",
     pdfColOrigin: "Origin",
     pdfFootCheckT: "Replix Check (this sheet)",
-    pdfFootCheckB: "Local pre-flight & calibration diagnostics. Unsigned; does not certify or guarantee mechanical strength.",
+    pdfFootCheckB: "Local pre-flight & calibration summary. Unsigned; does not certify or guarantee mechanical strength.",
     pdfFootCoreT: "Replix Core · 3DREPLIX® (Mexico)",
-    pdfFootCoreB: "Live layer-by-layer telemetry + spool traceability + ECDSA P-256 & RFC 3161 signed Digital Product Passport · Cuautitlán Izcalli, Mexico · 3dreplix.com · @3dreplix"
+    pdfFootCoreB: "Open-source preview of our shop pre-flight rules · Cuautitlán Izcalli, Mexico · 3dreplix.com · @3dreplix"
   }
 };
 
@@ -3814,6 +4611,7 @@ const state = {
   modo: "__MODO_INI__",
   lang: "es",
   goal: "speed",
+  marginPct: 86,
   chartMode: "auto",
   optionsOpen: false,
   limitsOpen: false,
@@ -3879,7 +4677,7 @@ function traducirTextoDinamico(txt) {
     ["Slice Orca", "Orca slice"],
     ["Slice detectado", "Slice detected"],
     ["Exportado Orca", "Orca export"],
-    ["Capa 2 · CSV:", "Layer 2 · CSV:"],
+    ["Capa 2 · CSV:", "CSV:"],
     ["Sin telemetría", "No telemetry"],
     ["Sin material", "Material unset"],
     ["Sin dato", "No data"],
@@ -3890,7 +4688,68 @@ function traducirTextoDinamico(txt) {
     ["Firme", "Steady"],
     ["Oscila", "Oscillating"],
     ["Lento vs. plan", "Slow vs. plan"],
-    ["Más rápido que plan", "Faster than planned"],
+    ["Detenida antes", "Stopped early"],
+    ["Estimación alta", "Slicer est. high"],
+    ["La sesión terminó antes de la última capa", "Session ended before the final layer"],
+    ["; el tiempo total no se compara.", "; total runtime not compared."],
+    [" Vernier precargado en ", " Caliper pre-filled at "],
+    ["Completó", "Finished"],
+    ["En transición", "In transition"],
+    ["Todas las muestras ocurrieron durante un cambio de temperatura objetivo; faltan lecturas estables.", "All samples occurred during a target temperature transition; no steady-state readings available."],
+    ["Última capa en Z ≈ ", "Last layer at Z ≈ "],
+    ["; confirma la altura de falla con el vernier.", "; confirm defect height with the caliper."],
+    ["La sesión se detuvo cerca de Z=", "Session stopped near Z="],
+    ["; confirma con vernier dónde empezaron los defectos antes de fijar un tope.", "; confirm where defects began with a caliper before setting a cap."],
+    ["Última capa en CSV: ", "Last layer in CSV: "],
+    ["Tiempo activo ", "Active runtime "],
+    [") en ", ") in "],
+    ["Terminó en ", "Finished in "],
+    ["Terminó", "Finished"],
+    [" frente a ", " vs. "],
+    [" estimados por el laminador; revisa aceleración/jerk declarados en el perfil.", " slicer estimate; check profile accel/jerk limits."],
+    [" estimados por el laminador; revisa aceleración/jerk declarados.", " slicer estimate; check profile accel/jerk limits."],
+    ["boquilla actual", "current nozzle"],
+    ["Colisión en traslado por objeto", "By-object travel collision"],
+    ["Traslado bajo por objeto", "Low-clearance by-object travel"],
+    [" de holgura)", " clearance)"],
+    ["1 traslado colisiona (", "1 travel move collides ("],
+    [" traslados colisionan (hasta ", " travel moves collide (up to "],
+    [") contra una pieza terminada", ") with a finished object"],
+    ["1 traslado pasa a solo ", "1 travel move passes just "],
+    [" traslados pasan a solo ", " travel moves pass just "],
+    [" sobre una pieza terminada", " above a finished object"],
+    ["1 traslado cruza a < 1.0 mm sobre una pieza terminada", "1 travel move crosses < 1.0 mm over a finished object"],
+    [" traslados cruzan a < 1.0 mm sobre una pieza terminada", " travel moves cross < 1.0 mm over a finished object"],
+    [" traslado(s) cruzan a < 1.0 mm sobre una pieza terminada", " travel move(s) cross < 1.0 mm over a finished object"],
+    [" tras cambio de filamento", " after filament change"],
+    [" (primera en línea ", " (first at line "],
+    [" (línea ", " (line "],
+    ["Sube Z-hop (> 1.0 mm) o revisa el orden de impresión por objeto antes de enviar a impresora.", "Raise Z-hop (> 1.0 mm) or inspect sequential object order before printing."],
+    ["PLA en cama a ", "PLA on "],
+    ["Cama ≥ 75 °C ablanda el PLA y eleva el riesgo de atasco o deformación (salvo uso exclusivo como interfaz de soporte).", "Bed ≥ 75 °C softens PLA and raises clog/warping risk (unless used strictly as support interface)."],
+    ["Confirma si el PLA sólo se usa como interfaz de soporte o baja la cama para evitar atasco.", "Confirm PLA is only used as support interface or lower bed temp."],
+    ["Flujo en G-code (", "G-code flow ("],
+    [") supera el límite declarado (", ") exceeds declared cap ("],
+    ["OrcaSlicer normalmente limita el flujo al perfil; revisa el límite por slot activo o scripts de posprocesado.", "OrcaSlicer normally clamps flow to your profile; check active slot limits or post-processing scripts."],
+    ["Revisa el límite volumétrico de cada slot activo o scripts de posprocesado.", "Check per-slot volumetric speed limits or post-processing scripts."],
+    ["Ventilador constante en ", "Steady part fan at "],
+    ["Enfriamiento constante > 35 % en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.", "Steady cooling > 35% on engineering polymers raises warping risk and weakens layer bonding."],
+    ["Verifica que este enfriamiento sólo aplique a puentes/voladizos y no a capas normales.", "Verify this fan speed only applies to bridges/overhangs, not normal layers."],
+    ["Baja el ventilador constante de capa a ≤ 35 % para reducir warping y mejorar unión.", "Lower steady part fan to ≤ 35% to reduce warping and improve bonding."],
+    ["Diferencia ≥ 20 °C: las primeras capas del cuerpo se imprimen mientras la boquilla sigue ajustando.", "Delta ≥ 20 °C: early body layers print while the hotend is still settling."],
+    ["Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 20 °C).", "Bring Layer 1 temperature closer to body temp (delta < 20 °C)."],
+    ["Posible límite de fusión / extrusor", "Likely melt-zone / extruder limit"],
+    ["Sin caída térmica sostenida en calentador (", "No sustained heater temperature drop detected ("],
+    ["Calentador estable (", "Steady heater ("],
+    [") descarta caída térmica. ", ") rules out thermal sag. "],
+    [" apunta a zona de fusión o patinamiento de extrusor en ", " points to melt-zone limit or extruder slip on "],
+    ["Cámara bajo referencia: la adhesión entre capas puede quedar por debajo de la hoja técnica.", "Chamber below baseline: layer adhesion may fall below datasheet values."],
+    ["Sin cámara calefactada: la adhesión entre capas puede quedar por debajo de la hoja técnica.", "Chamber below baseline: layer adhesion may fall below datasheet values."],
+    ["Evaluado sólo con G-code (sin CSV de telemetría térmica ni de tiempos reales).", "Evaluated from G-code only (no printer CSV telemetry attached)."],
+    ["Los porcentajes de Calidad (70 %) y Velocidad (86 %) son puntos de partida editables.", "Quality (70%) and Speed (86%) margins are adjustable starting points."],
+    ["La altura inicial del vernier se precargó con la última capa vista en el CSV detenido.", "Initial caliper height was pre-filled from the final layer recorded in the stopped CSV."],
+    ["Replix Check analiza el G-code y la telemetría adjunta; no certifica ni garantiza resistencia mecánica.", "Replix Check inspects G-code and attached telemetry; it does not certify or guarantee mechanical strength."],
+    ["Más rápido que plan", "Slicer est. high"],
     ["% del plan", "% of plan"],
     ["plan/real", "planned/actual"],
     ["Terminó más rápido de lo estimado, sin cuello cinemático.", "Finished ahead of schedule with no motion bottleneck."],
@@ -3920,11 +4779,11 @@ function traducirTextoDinamico(txt) {
     ["partículas Glow", "Glow particles"],
     ["El material es abrasivo; cambia a acero endurecido antes de imprimir.", "Abrasive filament; switch to a hardened steel nozzle before printing."],
     ["Rango declarado:", "Declared range:"],
-    ["Límite mecánico honesto: las propiedades de hoja técnica suelen requerir cámara caliente.", "Honest mechanical limit: datasheet properties usually require a heated chamber."],
+    ["Las propiedades de hoja técnica suelen requerir cámara caliente.", "Datasheet mechanical properties usually require a heated chamber."],
     ["Cambia a boquilla de acero endurecido en tu impresora y perfil antes de imprimir.", "Switch to a hardened steel nozzle on your printer and profile before printing."],
     ["Reduce la velocidad en esas capas o verifica el límite con Max Flowrate.", "Lower speed on those layers or verify your ceiling with Max Flowrate."],
-    ["Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 15 °C).", "Bring Layer 1 temperature closer to body temp (delta < 15 °C)."],
-    ["Baja el ventilador de capa a ≤ 45 % para reducir warping y mejorar unión.", "Lower part cooling fan to ≤ 45% to reduce warping and improve adhesion."],
+    ["Acerca la temperatura de capa 1 a la del cuerpo (diferencia < 20 °C).", "Bring Layer 1 temperature closer to body temp (delta < 20 °C)."],
+    ["Baja el ventilador de capa a ≤ 35 % para reducir warping y mejorar unión.", "Lower steady part cooling fan to ≤ 35% to reduce warping and improve adhesion."],
     ["Confirma si usas extrusor directo; en directo el PA suele estar entre 0.02 y 0.08.", "Verify extruder type; direct-drive PA is typically 0.02–0.08."],
     ["Declara temperatura de cámara o precalienta el recinto para minimizar warping.", "Set chamber temperature or preheat enclosure to minimize warping."],
     ["Lamina una prueba Max Flowrate si quieres medir tu tope físico real.", "Run a Max Flowrate test to measure your real physical melt ceiling."],
@@ -3943,7 +4802,7 @@ function traducirTextoDinamico(txt) {
     ["Evaluado sólo con G-code y medida física; conecta CSV para separar calentador vs. zona de fusión.", "Evaluated with G-code + caliper only; attach CSV to separate heater vs. melt zone."],
     ["Replix Check mide y diagnostica el proceso; no certifica ni garantiza resistencia mecánica de piezas.", "Replix Check measures and diagnoses the process; it does not certify or guarantee mechanical strength."],
     ["Los techos de Calidad (70 %) y Velocidad (86 %) son reglas prácticas iniciales (origen: DERIVADO).", "Quality (70%) and Speed (86%) ceilings are practical starting rules (origin: DERIVED)."],
-    ["Evaluado en Capa 1 (sólo G-code): sin telemetría térmica ni de ritmo en vivo.", "Evaluated at Layer 1 (G-code only): no live thermal or rhythm telemetry."],
+    ["Evaluado sólo con G-code: sin telemetría térmica ni de ritmo en vivo.", "Evaluated from G-code only: no live thermal or pace telemetry."],
     ["La altura de falla proviene de medición declarada por el operador (vernier/inspección visual).", "Failure height comes from operator-declared measurement (caliper/visual inspection)."],
     ["Calentador firme", "Steady heater"],
     ["y ritmo cumplido", "and rhythm on target"],
@@ -4004,17 +4863,18 @@ function metricasActuales() {
     const r = resolverAlturaLocal(esc, state.alturaMm);
     if (r) { tope = r.tope; falla = r.falla; }
   }
-  const calcular = goal => tope != null ? +(tope * (PORCENTAJE_TOPE[goal] / 100)).toFixed(1) : null;
-  const q = calcular("quality");
-  const s = calcular("speed");
-  const active = state.goal === "quality" ? q : s;
+  const calcular = pct => tope != null ? +(tope * (pct / 100)).toFixed(1) : null;
+  const q = calcular(PORCENTAJE_TOPE.quality);
+  const s = calcular(PORCENTAJE_TOPE.speed);
+  const activePct = Math.max(50, Math.min(95, Number(state.marginPct) || PORCENTAJE_TOPE[state.goal]));
+  const active = calcular(activePct);
   const pref = (DATOS.flujo || {}).perfil_actual_mm3s;
   const sliceP98 = (DATOS.flujo || {}).flujo_pico_p98_gcode_mm3s;
   let estPref = "NO_EVALUABLE";
   if (tope != null && pref != null) {
     estPref = pref <= s ? "SOBRADO" : (pref <= tope ? "AL_LIMITE" : "EXCEDIDO");
   }
-  return { tope, falla, q, s, active, pref, sliceP98, estPref };
+  return { tope, falla, q, s, active, activePct, pref, sliceP98, estPref };
 }
 
 function valorFlujoCopiar(m) {
@@ -4069,11 +4929,25 @@ function cerrarPipeTip() { state.pipeTipOpen = false; render(); }
 function setEstilo(e) { state.estilo = e; render(); }
 function setModo(m) { state.modo = m; render(); }
 function setLang(l) { state.lang = l; render(); }
-function setGoal(g) { state.goal = g; state.copiedMsg = ""; render(); }
+function setGoal(g) { state.goal = g; state.marginPct = PORCENTAJE_TOPE[g] || 86; state.copiedMsg = ""; render(); }
+function onMarginInput(v) {
+  const n = Math.round(Number(v));
+  if (!isNaN(n) && n >= 50 && n <= 95) {
+    state.marginPct = n;
+    state.goal = Math.abs(n - PORCENTAJE_TOPE.quality) < Math.abs(n - PORCENTAJE_TOPE.speed) ? "quality" : "speed";
+    state.copiedMsg = "";
+    render();
+  }
+}
 function setChartMode(cm) { state.chartMode = cm; render(); }
 function setCommOutcome(code) { state.commOutcome = code; renderComunidad(); }
 function onWishInput(v) { state.commWish = String(v || "").slice(0, 200); renderComunidadJson(); }
 function onSlider(v) { state.alturaMm = parseFloat(v); state.copiedMsg = ""; render(); }
+
+function limpiarNombreArchivo(nom) {
+  const s = String(nom || "");
+  return s.replace(/^[0-9a-f]{16}_/i, "");
+}
 
 function abrirSelectorGcode() {
   const el = document.getElementById("in-orca-gcode");
@@ -4087,7 +4961,8 @@ function abrirSelectorCsv() {
 function setStatusTxt(txt) {
   state.fuenteTxt = txt || "";
   const el = document.getElementById("live-status");
-  if (el) el.textContent = traducirTextoDinamico(state.fuenteTxt || ((DATOS.contexto || {}).archivo_gcode || t("ready")));
+  const bruto = state.fuenteTxt || limpiarNombreArchivo((DATOS.contexto || {}).archivo_gcode || "") || t("ready");
+  if (el) el.textContent = traducirTextoDinamico(limpiarNombreArchivo(bruto));
 }
 
 function aplicarNuevosDatos(nuevo, fuente, ver) {
@@ -4354,7 +5229,7 @@ function renderPlotFlow(gFlow) {
 
   const yLimPx = lim > 0 ? yPx(lim) : -20;
   const yLimPct = lim > 0 ? yPct(lim) : -10;
-  const tieneExceso = lim > 0 && peakVal > lim;
+  const tieneExceso = lim > 0 && peakVal > lim * 1.15;
 
   // Banda coral en rango de capas excedidas
   let bandSvg = "";
@@ -4519,11 +5394,14 @@ function renderPlotSteps(pr, m) {
   }).join("");
 
   const lim = Number(m.pref || 0);
-  const yLimPx = lim > 0 ? H - (lim / maxV) * H : -10;
-  const yLimPct = lim > 0 ? (1 - lim / maxV) * 100 : -10;
-  const limSvg = lim > 0 ? `<line x1="0" x2="${W}" y1="${yLimPx.toFixed(1)}" y2="${yLimPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.6" stroke-dasharray="6 5"/>` : "";
-  const posicion = yLimPct < 30 ? `top:calc(${yLimPct}% + 4px)` : `bottom:calc(${100 - yLimPct}% + 4px)`;
-  const limLbl = lim > 0 ? `<span class="pl-lbl pl-safe pl-limit" style="${posicion}">${escHtml(t("limitLabel"))} · ${lim.toFixed(1)} mm³/s</span>` : "";
+  const mostrarLim = lim > 0 && lim < maxV * 0.96;
+  const yLimPx = mostrarLim ? H - (lim / maxV) * H : -10;
+  const yLimPct = mostrarLim ? (1 - lim / maxV) * 100 : -10;
+  const limSvg = mostrarLim ? `<line x1="0" x2="${W}" y1="${yLimPx.toFixed(1)}" y2="${yLimPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.6" stroke-dasharray="6 5"/>` : "";
+  const limStepsLbl = state.lang === "en" ? "Normal profile" : "Perfil normal";
+  const limLbl = mostrarLim
+    ? `<span class="pl-lbl pl-safe pl-limit" style="top:-28px;right:0;">${escHtml(limStepsLbl)} · ${lim.toFixed(1)} mm³/s</span>`
+    : "";
 
   return `
     <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${state.lang === 'en' ? 'Max flow steps' : 'Escalones de flujo máximo'} ${falla}">
@@ -4915,13 +5793,14 @@ function render() {
 
   const picoMax = gFlow.pico_max_mm3s != null ? Number(gFlow.pico_max_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null);
   const limPref = m.pref != null ? Number(m.pref) : null;
-  const flujoExcede = !tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && picoMax > limPref;
-  const flujoCerca = !tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && !flujoExcede && (picoMax / limPref) >= 0.9;
+  const flujoExcede = !tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && picoMax > limPref * 1.15;
+  const flujoTopado = !tieneVernier && tieneFlow && !flujoExcede && (gFlow.capas_topadas_total || 0) > 0 && limPref && limPref > 0;
 
   const bloqueo = hallazgosAll.find(a => a.codigo === "BOQUILLA_LATON_ABRASIVO");
+  const bloqueoTraslado = hallazgosAll.find(a => a.codigo === "TRASLADO_BAJO_POR_OBJETO");
   const conTope = tieneVernier && m.tope != null;
   const objetivo = t(state.goal);
-  const porcentaje = PORCENTAJE_TOPE[state.goal];
+  const porcentaje = m.activePct;
   if (bloqueo) {
     heroAvisoCodigo = bloqueo.codigo;
     statusCls = heroBadgeCls = "";
@@ -4934,6 +5813,24 @@ function render() {
       ? `Abrasive filler in <strong>${culpable}</strong> wears down the brass nozzle.`
       : `La carga abrasiva de <strong>${culpable}</strong> desgasta la boquilla de latón.`;
     adviceHtml = `${SVG_IC.advice}<span>${t("nozzleAdvice")}</span>`;
+  } else if (bloqueoTraslado) {
+    heroAvisoCodigo = bloqueoTraslado.codigo;
+    statusCls = heroBadgeCls = "";
+    statusIc = SVG_IC.warn;
+    statusTxt = t("statusFix");
+    const mHolg = String(bloqueoTraslado.titulo || "").match(/(-?[\d.]+)\s*mm/);
+    const valHolg = mHolg ? Number(mHolg[1]) : null;
+    const esColision = valHolg !== null && !Number.isNaN(valHolg) && valHolg < 0;
+    heroTitle = esColision
+      ? (state.lang === "en" ? "By-object travel collision" : "Colisión en traslado por objeto")
+      : (state.lang === "en" ? "Low-clearance by-object travel" : "Traslado bajo por objeto");
+    heroBadge = mHolg
+      ? (esColision
+          ? (state.lang === "en" ? `${mHolg[1]} mm collision` : `${mHolg[1]} mm choque`)
+          : (state.lang === "en" ? `${mHolg[1]} mm clearance` : `${mHolg[1]} mm holgura`))
+      : (state.lang === "en" ? "Collision risk" : "Riesgo de choque");
+    findingHtml = escHtml(traducirTextoDinamico(bloqueoTraslado.detalle || ""));
+    adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
   } else if (tieneVernier) {
     const isErr = bn.severidad === "ROJO";
     statusCls = isErr ? "" : "info";
@@ -4942,7 +5839,7 @@ function render() {
     const limiteTelemetria = bn.tipo === "TERMICO_CALENTADOR" || bn.tipo === "RITMO_EJES";
     const fusion = bn.tipo === "ZONA_FUSION_BOQUILLA" && conTope;
     heroTitle = limiteTelemetria ? traducirTextoDinamico(bn.titulo)
-      : (fusion ? (state.lang === "en" ? "Melt-zone limit" : "Límite de fusión") : "Max Flowrate");
+      : (fusion ? (state.lang === "en" ? "Likely melt-zone / extruder limit" : "Posible límite de fusión / extrusor") : "Max Flowrate");
     heroBadge = conTope ? `${t("cleanCeiling")}: ${fmt(m.tope)} mm³/s` : "";
     heroBadgeCls = isErr ? "" : "info";
     if (limiteTelemetria || fusion) {
@@ -4950,8 +5847,10 @@ function render() {
     } else {
       findingHtml = t(!conTope && m.falla != null ? "noCleanStep" : "hintVernier");
     }
+    const esCustomMargen = state.marginPct !== PORCENTAJE_TOPE[state.goal];
+    const etqObjetivo = esCustomMargen ? (state.lang === "en" ? "Custom" : "Ajustado") : objetivo;
     const recomendacion = conTope
-      ? `<b>${objetivo} · ${porcentaje} % ${t("goalBase")}</b> · ${fmt(m.active)} mm³/s`
+      ? `<b>${etqObjetivo} · ${porcentaje} % ${t("goalBase")}</b> · ${fmt(m.active)} mm³/s`
       : (m.falla != null ? t("hintVernier") : t("measureFirst"));
     adviceHtml = `${SVG_IC.advice}<span>${limiteTelemetria ? escHtml(traducirTextoDinamico(bn.accion || "")) : recomendacion}</span>`;
   } else if (bn.tipo === "TERMICO_CALENTADOR" || bn.tipo === "RITMO_EJES") {
@@ -4975,22 +5874,21 @@ function render() {
     heroBadgeCls = "";
     findingHtml = escHtml(traducirTextoDinamico(p0.detalle || bn.resumen || ""));
     adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || p0.detalle || ""))}</span>`;
-  } else if (flujoExcede || flujoCerca) {
-    heroAvisoCodigo = "PICO_FLUJO_CERCA_TECHO";
+  } else if (flujoExcede) {
+    heroAvisoCodigo = "FLUJO_SOBRE_LIMITE_PERFIL";
     const pctOver = Math.round(((picoMax - limPref) / limPref) * 100);
-    const pctRatio = Math.round((picoMax / limPref) * 100);
-    statusCls = flujoExcede ? "" : "warn";
+    statusCls = "warn";
     statusIc = SVG_IC.warn;
-    statusTxt = flujoExcede ? t("statusFix") : t("statusCheck");
-    heroTitle = flujoExcede ? t("heroFlowHigh") : t("heroFlowNear");
-    heroBadge = flujoExcede ? `+${pctOver} %` : `${pctRatio} %`;
-    heroBadgeCls = flujoExcede ? "" : "warn";
+    statusTxt = t("statusCheck");
+    heroTitle = t("heroFlowHigh");
+    heroBadge = `+${pctOver} %`;
+    heroBadgeCls = "warn";
     const cIni = gFlow.capas_exceso_inicio ?? gFlow.capa_pico_max ?? 1;
     const cFin = gFlow.capas_exceso_fin ?? cIni;
     const capasFrag = cFin !== cIni
       ? t("findingLayerRange").replace("{a}", escHtml(cIni)).replace("{b}", escHtml(cFin))
       : t("findingLayerSingle").replace("{a}", escHtml(cIni));
-    findingHtml = t("findingFlowTpl")
+    findingHtml = t("findingFlowOverTpl")
       .replace("{pico}", escHtml(fmt(picoMax)))
       .replace("{capas}", capasFrag)
       .replace("{lim}", escHtml(fmt(limPref)));
@@ -4998,7 +5896,7 @@ function render() {
   } else if (hallazgosAll.length) {
     const p0 = hallazgosAll[0];
     heroAvisoCodigo = p0.codigo;
-    statusCls = esSoloPerfil ? "warn" : "warn";
+    statusCls = "warn";
     statusIc = SVG_IC.warn;
     statusTxt = esSoloPerfil ? t("statusProfile") : t("statusCheck");
     heroTitle = traducirTextoDinamico(p0.titulo);
@@ -5013,10 +5911,21 @@ function render() {
     heroTitle = esSoloPerfil ? t("heroProfileOk") : t("heroOkTitle");
     heroBadge = "OK";
     heroBadgeCls = "ok";
-    findingHtml = esSoloPerfil
-      ? escHtml(traducirTextoDinamico(bn.resumen || ""))
-      : (picoMax != null && limPref ? t("findingFlowTpl").replace("{pico}", escHtml(fmt(picoMax))).replace("{capas}", t("findingLayerSingle").replace("{a}", escHtml(gFlow.capa_pico_max || 1))).replace("{lim}", escHtml(fmt(limPref))) : escHtml(t("findingsAllOk")));
-    adviceHtml = `${SVG_IC.advice}<span>${esSoloPerfil ? t("adviceProfileOk") : t("adviceFlowOk")}</span>`;
+    if (esSoloPerfil) {
+      findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
+      adviceHtml = `${SVG_IC.advice}<span>${t("adviceProfileOk")}</span>`;
+    } else if (flujoTopado) {
+      findingHtml = t("findingFlowCappedTpl")
+        .replace("{pico}", escHtml(fmt(picoMax)))
+        .replace("{lim}", escHtml(fmt(limPref)))
+        .replace("{n}", escHtml(gFlow.capas_topadas_total));
+      adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlowCapped")}</span>`;
+    } else {
+      findingHtml = (picoMax != null && limPref)
+        ? t("findingFlowTpl").replace("{pico}", escHtml(fmt(picoMax))).replace("{capas}", t("findingLayerSingle").replace("{a}", escHtml(gFlow.capa_pico_max || 1))).replace("{lim}", escHtml(fmt(limPref)))
+        : escHtml(t("findingsAllOk"));
+      adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlowOk")}</span>`;
+    }
   }
 
   const stEl = document.getElementById("diag-status");
@@ -5026,19 +5935,26 @@ function render() {
   document.getElementById("hero-finding").innerHTML = findingHtml;
   document.getElementById("hero-advice").innerHTML = adviceHtml;
 
-  // Selector Calidad / Velocidad (SÓLO en Max Flowrate)
+  // Selector Calidad / Velocidad + margen editable (SÓLO en Max Flowrate)
   const goalPills = document.getElementById("goal-pills");
+  const marginWrap = document.getElementById("margin-wrap");
   goalPills.classList.toggle("hidden", !conTope);
+  if (marginWrap) marginWrap.classList.toggle("hidden", !conTope);
   if (conTope) {
     goalPills.setAttribute("aria-label", t("cleanCeiling"));
     for (const [id, goal] of [["btn-gq", "quality"], ["btn-gs", "speed"]]) {
       const btn = document.getElementById(id);
+      const isPreset = state.marginPct === PORCENTAJE_TOPE[goal];
       const base = `${t(goal)} · ${PORCENTAJE_TOPE[goal]} %`;
-      btn.textContent = state.goal === goal ? `${base} ${t("goalBase")}` : base;
+      btn.textContent = isPreset ? `${base} ${t("goalBase")}` : base;
       btn.setAttribute("aria-label", `${base} ${t("goalBase")}`);
-      btn.setAttribute("aria-pressed", String(state.goal === goal));
-      btn.classList.toggle("active", state.goal === goal);
+      btn.setAttribute("aria-pressed", String(isPreset));
+      btn.classList.toggle("active", isPreset);
     }
+    const lblM = document.getElementById("lbl-margin");
+    const inM = document.getElementById("pct-margin");
+    if (lblM) lblM.textContent = t("marginLbl");
+    if (inM && Number(inM.value) !== state.marginPct) inM.value = String(state.marginPct);
   }
 
   // Selector de gráfica (cuando hay CSV térmico + curva de flujo o escalones)
@@ -5083,7 +5999,7 @@ function render() {
     document.getElementById("vernier-caps").textContent = m.falla == null ? "" : `${t("fail")}: ${fmt(m.falla)} mm³/s`;
   }
 
-  // Un único protagonista. La calibración requiere al menos un escalón sano.
+  // Un único protagonista: sólo ofrecer Copiar límite cuando Max Flowrate calculó un nuevo tope real.
   const nozzleBtn = document.getElementById("btn-nozzle");
   const nozzleTip = document.getElementById("nozzle-tip");
   nozzleBtn.classList.toggle("hidden", !bloqueo);
@@ -5092,41 +6008,55 @@ function render() {
   nozzleTip.classList.toggle("hidden", !bloqueo || !state.nozzleOpen);
   nozzleTip.innerHTML = `${t("nozzleInstall")}<strong>${t("nozzlePath")}</strong>`;
   const copyBtn = document.getElementById("btn-copy");
-  const accionFlujo = conTope || flujoExcede || flujoCerca;
+  const accionFlujo = conTope;
   copyBtn.className = accionFlujo && !bloqueo ? "copy-btn" : "ui-btn";
-  copyBtn.classList.toggle("hidden", esSoloPerfil || (tieneVernier && !conTope) || (!!bloqueo && !accionFlujo));
+  copyBtn.classList.toggle("hidden", esSoloPerfil || !conTope || !!bloqueo);
   const valCopy = valorFlujoCopiar(m);
   const copyLbl = document.getElementById("copy-label");
   if (state.copiedMsg) {
     copyLbl.textContent = state.copiedMsg;
   } else if (valCopy != null) {
+    const etqCopy = state.marginPct !== PORCENTAJE_TOPE[state.goal] ? `${state.marginPct} %` : objetivo;
     copyLbl.textContent = conTope
-      ? `${t("copyCapPre")} ${fmt(valCopy)} mm³/s (${objetivo})`
+      ? `${t("copyCapPre")} ${fmt(valCopy)} mm³/s (${etqCopy})`
       : `${t("copyLimitPre")} ${fmt(valCopy)} ${t("copyUnit")}`;
   } else {
     copyLbl.textContent = t("copyNone");
   }
   const hint = document.getElementById("action-hint");
-  hint.classList.toggle("hidden", !!bloqueo || tieneVernier || esSoloPerfil);
+  hint.classList.toggle("hidden", !!bloqueo || esSoloPerfil || !conTope);
   hint.textContent = t("hintPaste");
 
-  // Columna derecha: Otros hallazgos (sin repetir el hallazgo ya mostrado en Hero) + telemetría CSV si existe
-  const otrosHallazgos = hallazgosAll.filter(a => a.codigo !== heroAvisoCodigo);
-  const filasAside = [];
-  if (bloqueo && ["TERMICO_CALENTADOR", "RITMO_EJES"].includes(bn.tipo)) {
-    filasAside.push(formatearFilaHallazgo({ ...bn, detalle: bn.accion }, ctx, aj));
-  }
+  // Columna derecha: Telemetría CSV separada de Otros hallazgos (evita inflar el contador con estados OK)
+  const filasTel = [];
   if (DATOS.capa_evaluacion === "CAPA_2_TELEMETRIA") {
     const cal = comps.calentador || {};
     const rit = comps.ritmo || {};
     if (cal.valor && cal.valor !== "—") {
       const clsC = cal.estado === "ERROR" ? "is-hot" : (cal.estado === "OK" ? "is-ok" : "");
-      filasAside.push(`<li class="${clsC}">${SVG_IC.thermo}<span class="item-title">${escHtml(t("compHeater"))} · ${escHtml(traducirTextoDinamico(cal.etiqueta || ""))}</span><strong>${escHtml(traducirTextoDinamico(cal.valor))}</strong><p class="detail">${escHtml(traducirTextoDinamico(cal.detalle || ""))}</p></li>`);
+      filasTel.push(`<li class="${clsC}">${SVG_IC.thermo}<span class="item-title">${escHtml(t("compHeater"))} · ${escHtml(traducirTextoDinamico(cal.etiqueta || ""))}</span><strong>${escHtml(traducirTextoDinamico(cal.valor))}</strong><p class="detail">${escHtml(traducirTextoDinamico(cal.detalle || ""))}</p></li>`);
     }
     if (rit.valor && rit.valor !== "—") {
       const clsR = rit.estado === "AVISO" ? "" : (rit.estado === "OK" ? "is-ok" : "is-info");
-      filasAside.push(`<li class="${clsR}">${SVG_IC.clock}<span class="item-title">${escHtml(t("compRhythm"))} · ${escHtml(traducirTextoDinamico(rit.etiqueta || ""))}</span><strong>${escHtml(traducirTextoDinamico(rit.valor))}</strong><p class="detail">${escHtml(traducirTextoDinamico(rit.detalle || ""))}</p></li>`);
+      filasTel.push(`<li class="${clsR}">${SVG_IC.clock}<span class="item-title">${escHtml(t("compRhythm"))} · ${escHtml(traducirTextoDinamico(rit.etiqueta || ""))}</span><strong>${escHtml(traducirTextoDinamico(rit.valor))}</strong><p class="detail">${escHtml(traducirTextoDinamico(rit.detalle || ""))}</p></li>`);
     }
+  }
+  const secTel = document.getElementById("sec-telemetry");
+  const hrTel = document.getElementById("hr-telemetry");
+  if (secTel && hrTel) {
+    secTel.classList.toggle("hidden", !filasTel.length);
+    hrTel.classList.toggle("hidden", !filasTel.length);
+    if (filasTel.length) {
+      document.getElementById("lbl-telemetry").textContent = t("telemetryH");
+      document.getElementById("list-telemetry").innerHTML = filasTel.join("");
+    }
+  }
+
+  // Columna derecha: Otros hallazgos (sólo alertas reales, sin repetir Hero ni OKs de telemetría)
+  const otrosHallazgos = hallazgosAll.filter(a => a.codigo !== heroAvisoCodigo);
+  const filasAside = [];
+  if (bloqueo && ["TERMICO_CALENTADOR", "RITMO_EJES"].includes(bn.tipo)) {
+    filasAside.push(formatearFilaHallazgo({ ...bn, detalle: bn.accion }, ctx, aj));
   }
   otrosHallazgos.slice(0, 4).forEach(a => filasAside.push(formatearFilaHallazgo(a, ctx, aj)));
 
@@ -5155,18 +6085,21 @@ function render() {
     ? filasMissing.join("")
     : `<li class="is-ok">${SVG_IC.ok}<span class="item-name" style="color:var(--muted);">${escHtml(t("missingEmpty"))}</span></li>`;
 
-  // Parámetros físicos al pie de la columna derecha (`id="quick-chips"`)
-  const retVal = ctx.retraccion_mm != null ? `${Number(ctx.retraccion_mm).toFixed(1)} mm` : "—";
-  const capVal = ctx.altura_capa_mm != null ? `${Number(ctx.altura_capa_mm).toFixed(2)} mm` : "—";
-  const bedVal = ctx.cama_temp_c != null ? `${Math.round(ctx.cama_temp_c)} °C` : "—";
+  // Parámetros físicos al pie de la columna derecha (oculta vacíos para no contradecir "Sin declarar: 0")
   const cods = new Set(avisosAll.map(a => a.codigo));
   const capCls = cods.has("CAPA_EXCEDE_BOQUILLA") ? "is-hot" : (cods.has("CAPA_ALTA_BOQUILLA") ? "is-warn" : "");
-  const bedCls = cods.has("CAMA_FRIA_MATERIAL_TECNICO") ? "is-hot" : "";
-  document.getElementById("quick-chips").innerHTML = `
-    <div><dt>${escHtml(t("physRetract"))}</dt><dd>${escHtml(retVal)}</dd></div>
-    <div class="${capCls}"><dt>${escHtml(t("physLayer"))}</dt><dd>${escHtml(capVal)}</dd></div>
-    <div class="${bedCls}"><dt>${escHtml(t("physBed"))}</dt><dd>${escHtml(bedVal)}</dd></div>
-  `;
+  const bedCls = cods.has("CAMA_FRIA_MATERIAL_TECNICO") ? "is-hot" : (cods.has("PLA_CAMA_ALTA_MULTIMATERIAL") ? "is-warn" : "");
+  const chipsHtml = [];
+  if (ctx.retraccion_mm != null) chipsHtml.push(`<div><dt>${escHtml(t("physRetract"))}</dt><dd>${escHtml(Number(ctx.retraccion_mm).toFixed(1) + " mm")}</dd></div>`);
+  if (ctx.altura_capa_mm != null) chipsHtml.push(`<div class="${capCls}"><dt>${escHtml(t("physLayer"))}</dt><dd>${escHtml(Number(ctx.altura_capa_mm).toFixed(2) + " mm")}</dd></div>`);
+  if (ctx.cama_temp_c != null) chipsHtml.push(`<div class="${bedCls}"><dt>${escHtml(t("physBed"))}</dt><dd>${escHtml(Math.round(ctx.cama_temp_c) + " °C")}</dd></div>`);
+  const chipsEl = document.getElementById("quick-chips");
+  const hrChips = document.getElementById("hr-chips");
+  if (chipsEl) {
+    chipsEl.classList.toggle("hidden", !chipsHtml.length);
+    chipsEl.innerHTML = chipsHtml.join("");
+  }
+  if (hrChips) hrChips.classList.toggle("hidden", !chipsHtml.length);
 
   // Footer y popover de límites
   const nParams = ctx.total_parametros_gcode ? `${ctx.total_parametros_gcode} ${t("footParams")}` : "";
@@ -5317,6 +6250,10 @@ class _EstadoCompartido:
                 hw.pop("colores_filamento", None)
             if (analisis.get("meta") or {}).get("material_perfil"):
                 hw.pop("material", None)
+            sha_prev = ((self.ultimo_analisis or {}).get("meta") or {}).get("sha256_16")
+            sha_nuevo = (analisis.get("meta") or {}).get("sha256_16")
+            if sha_prev is None or sha_nuevo is None or sha_prev != sha_nuevo:
+                self.ultima_telemetria = None
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
             self.ultimo_analisis = analisis
             self.ultimo_hardware = hw
@@ -5343,7 +6280,7 @@ class _EstadoCompartido:
             self.version += 1
             archivo_csv = telemetria.get("archivo") or "CSV"
             if telemetria.get("disponible"):
-                self.fuente = f"Capa 2 · CSV: {archivo_csv}"
+                self.fuente = f"CSV: {archivo_csv}"
             else:
                 self.fuente = f"CSV sin filas activas: {archivo_csv}"
             return res, self.version, self.fuente
