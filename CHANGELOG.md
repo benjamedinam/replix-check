@@ -2,6 +2,16 @@
 
 All notable changes to **Replix Check** are documented in this file.
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- **Single-pass per-layer profiling (`laminadores/orca.py`):** Extends `capas_plan` with steady and burst part-cooling fan % (`M106`/`M106 P0`/`M107`, ignoring auxiliary fans `P2`/`P3`), max extrusion speed (`vel_max_mms`), time-weighted mean volumetric flow (`flujo_medio_mm3s`), extrusion time/volume (`tiempo_extrusion_s`, `vol_extrusion_mm3`, plus `tiempo_extrusion_total_s`), ordered unique `;TYPE:...` line features, filament-change detection (`T0`..`T15`, `M6211`, `; CHANGE_FILAMENT`), and exact UTF-8 byte offsets (`byte_inicio`, `byte_fin`) to align Klipper `virtual_sdcard.file_position`. Preserves exact line endings in `abrir_lineas_gcode` via `newline=""`.
+- **Asymmetric Z-height failure inspection (`inspeccion_altura.py`):** Pure module that locates the closest layer to any operator-measured `Z mm` and inspects `[C-5 .. C+2]` against baseline `[C-11 .. C-6]` for observable facts only: `FLUJO_SALTO`, `TEMP_CAMBIO`, `VENTILADOR_CAMBIO` (delta within the user's own G-code), `VELOCIDAD_O_TIPO`, `CAMBIO_FILAMENTO`, `TRASLADO_BAJO`, and `TELEMETRIA_VENTANA`. Honestly reports when G-code did not meaningfully change in that window so mechanical or filament causes are checked instead.
+- **Operational margin triangle (`margen_operativo`) & live browser inspection (`diagnostico_cuello.py`, `__main__.py`):** Reports declared profile cap (`DECLARADO`), sliced G-code peak + `%` of extrusion time `>= 85%` of reference (`G-CODE`/`DERIVADO`), and measured ceiling (`MEDIDO` or `NO_EVALUABLE`) with editable target convention (`50%–95%`, default `86%`). Embeds compact `capas_inspeccion` for instant browser-side inspection at any `Z mm`, and adds CLI flag `--measured-flow` / `--flujo-medido`.
+- **Klipper `virtual_sdcard.file_position` alignment (`scripts/export_moonraker_csv.py`, `telemetria_csv.py`):** Adds `File_Position` to the standalone Moonraker CSV logger (clarifying live polling records the full print beyond Moonraker's default ~20 min `/server/temperature_store` buffer) and exposes `alinear_telemetria_con_capas(...)`, reporting `alineacion_telemetria` as `POSICION_GCODE` or `CAPA`.
+- **1-click anonymized workshop demos (`casos_taller.py`):** Two anonymized real-shop cases built directly through `diagnosticar(...)`: `by object` failure near `Z = 14.4 mm` with filament change (`M6211`) and `PolyLite ASA` Max Flowrate calibration + aligned CSV telemetry (`54` layers, `z_max = 16.84 mm`, `26.6 mm³/s` clean / `27.0 mm³/s` fail at `9.7 mm`, chamber `36 °C`).
+- **v0.3.0 minimalist UI (`reporte_html.py`):** Adds the universal height inspection bar (numeric input + slider + clear button + `MEDIDO` tag + coral vertical chart marker + live window breakdown) for any G-code, the compact margin triangle with optional measured-flow input, explicit editable-convention label, and 1-click workshop demo buttons in the initial empty state and `Options` menu with full `ES / EN` parity and zero external URLs (`Low risk` preserved).
+
 ## [0.2.1] - 2026-12-18
 
 ### Added

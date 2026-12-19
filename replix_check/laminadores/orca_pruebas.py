@@ -20,10 +20,17 @@ Límites conocidos:
 """
 
 from collections.abc import Iterable
-import gzip
 import math
 import re
 import statistics
+
+from replix_check.laminadores.base import (
+    abrir_lineas_gcode,
+    es_marcador_cambio_capa,
+    extraer_tipo_linea_marcador,
+    extraer_z_marcador,
+    resolver_ij_desde_r,
+)
 
 VERSION_REGLAS = 1
 REGLA_TEMPERATURA = "torre_temperatura_v1"
@@ -33,18 +40,29 @@ REGLA_FLUJO_MAXIMO = "flujo_maximo_espiral_v1"
 REGLA_FLUJO_MAXIMO_V2 = "flujo_maximo_espiral_v2"
 REGLA_RETRACCION = "retraccion_marca_orca_v1"
 REGLA_VFA = "vfa_bloques_v1"
+UNIDAD_POR_TIPO_PRUEBA: dict[str, str] = {
+    "TEMPERATURA": "°C",
+    "FLUJO": "ratio",
+    "PA": "PA",
+    "FLUJO_MAXIMO": "mm³/s",
+    "RETRACCION": "mm",
+    "VFA": "mm/s",
+}
 # Orca escribe la velocidad en mm/s enteros, así que cada capa queda a lo más 0.5 mm/s de la recta, y las muestras reales dieron de 0.38 a 0.57.
 _V2_RESIDUO_MAX_MM_S = 1.0
 # La v2 sólo entra cuando la velocidad sube menos de 1 mm/s por capa y Orca la redondea a mm/s enteros, así que entre un tramo y el siguiente sube 1 mm/s.
 _V2_PASO_MAX_MM_S = 1.5
 
-_RE_BOQUILLA = re.compile(r"^(M104|M109)\b.*?S(\d+(?:\.\d+)?)")
+_RE_BOQUILLA_PRUEBA = re.compile(r"^(M104|M109)\b.*?S(\d+(?:\.\d+)?)")
 _RE_PA_KLIPPER = re.compile(r"^SET_PRESSURE_ADVANCE\b.*?ADVANCE=(\d*\.?\d+)")
 _RE_PA_MARLIN = re.compile(r"^M900\b.*?K(\d*\.?\d+)")
 _RE_MARCA_RETRACCION = re.compile(r"Z_HEIGHT:\s*([\d.]+),\s*length:\s*([\d.]+)")
-_RE_PARAM_MOV = re.compile(r"([XYZEF])(-?\d*\.?\d+)")
+_RE_PARAM_MOV_PRUEBA = re.compile(r"([XYZEFIJR])(-?\d*\.?\d+)", re.IGNORECASE)
 _RE_M82 = re.compile(r"^M82\b")
 _RE_M83 = re.compile(r"^M83\b")
+_RE_G90 = re.compile(r"^G90\b")
+_RE_G91 = re.compile(r"^G91\b")
+_RE_G92 = re.compile(r"^G92\b")
 _RE_SPIRAL = re.compile(r"^;\s*spiral_mode\s*=\s*(.*)$")
 _RE_FLOW_RATIO = re.compile(r"^;\s*filament_flow_ratio\s*=\s*(.*)$")
 _RE_DIAMETER = re.compile(r"^;\s*filament_diameter\s*=\s*(.*)$")
@@ -60,6 +78,7 @@ def _resultado_no_reconocida(
     return {
         "reconocida": False,
         "tipo": None,
+        "unidad": None,
         "regla": None,
         "version": VERSION_REGLAS,
         "escalones": [],
@@ -117,6 +136,7 @@ def leer_senales(lineas: Iterable[str]) -> dict:
     pos_y: float | None = None
     en_custom = False
     modo_absoluto = False
+    absoluto_xyz = True
 
     num_capa = 0
     capa_actual: dict | None = None
@@ -142,7 +162,7 @@ def leer_senales(lineas: Iterable[str]) -> dict:
     for linea_cruda in lineas:
         linea = linea_cruda.rstrip("\r\n")
 
-        if linea.startswith(";LAYER_CHANGE"):
+        if es_marcador_cambio_capa(linea):
             _cerrar_capa()
             en_custom = False
             num_capa += 1
@@ -159,17 +179,15 @@ def leer_senales(lineas: Iterable[str]) -> dict:
             pa_capa_actual = []
             continue
 
-        if linea.startswith(";Z:"):
+        z_marc = extraer_z_marcador(linea)
+        if z_marc is not None:
             if capa_actual is not None and capa_actual["z"] is None:
-                try:
-                    capa_actual["z"] = float(linea[3:].strip())
-                except ValueError:
-                    pass
+                capa_actual["z"] = z_marc
             continue
 
-        if linea.startswith(";TYPE:"):
+        tipo_bloque = extraer_tipo_linea_marcador(linea)
+        if tipo_bloque is not None:
             _cerrar_bloque(bloque_actual, top_capa_actual)
-            tipo_bloque = linea[6:].strip()
             en_custom = tipo_bloque == "Custom"
             bloque_actual = {
                 "tipo": tipo_bloque,
@@ -224,29 +242,64 @@ def leer_senales(lineas: Iterable[str]) -> dict:
             modo_absoluto = False
             continue
 
+        if _RE_G90.match(codigo):
+            absoluto_xyz = True
+            continue
+
+        if _RE_G91.match(codigo):
+            absoluto_xyz = False
+            continue
+
+        if _RE_G92.match(codigo):
+            for m_par in _RE_PARAM_MOV_PRUEBA.finditer(codigo):
+                letra = m_par.group(1).upper()
+                try:
+                    val = float(m_par.group(2))
+                except ValueError:
+                    continue
+                if letra == "X":
+                    pos_x = val
+                elif letra == "Y":
+                    pos_y = val
+            continue
+
         if codigo.startswith(("G1 ", "G0 ", "G2 ", "G3 ")):
             es_arco = codigo.startswith(("G2 ", "G3 "))
             nuevo_x = pos_x
             nuevo_y = pos_y
             tiene_xy = False
             e_val: float | None = None
+            i_off: float | None = None
+            j_off: float | None = None
+            r_val: float | None = None
 
-            for m_par in _RE_PARAM_MOV.finditer(codigo):
-                letra = m_par.group(1)
+            for m_par in _RE_PARAM_MOV_PRUEBA.finditer(codigo):
+                letra = m_par.group(1).upper()
                 try:
                     val = float(m_par.group(2))
                 except ValueError:
                     continue
                 if letra == "X":
-                    nuevo_x = val
+                    nuevo_x = val if absoluto_xyz else ((pos_x or 0.0) + val)
                     tiene_xy = True
                 elif letra == "Y":
-                    nuevo_y = val
+                    nuevo_y = val if absoluto_xyz else ((pos_y or 0.0) + val)
                     tiene_xy = True
                 elif letra == "E":
                     e_val = val
                 elif letra == "F":
                     velocidad_f = val
+                elif letra == "I":
+                    i_off = val
+                elif letra == "J":
+                    j_off = val
+                elif letra == "R":
+                    r_val = val
+
+            if es_arco and i_off is None and j_off is None and r_val is not None and pos_x is not None and pos_y is not None and nuevo_x is not None and nuevo_y is not None:
+                ij_res = resolver_ij_desde_r(pos_x, pos_y, nuevo_x, nuevo_y, r_val, codigo.startswith("G2 "))
+                if ij_res is not None:
+                    i_off, j_off = ij_res
 
             if tiene_xy and pos_x is not None and pos_y is not None and nuevo_x is not None and nuevo_y is not None:
                 largo = math.hypot(nuevo_x - pos_x, nuevo_y - pos_y)
@@ -271,7 +324,7 @@ def leer_senales(lineas: Iterable[str]) -> dict:
                     bloque_actual["largo_mm"] += largo
             continue
 
-        m_boq = _RE_BOQUILLA.match(codigo)
+        m_boq = _RE_BOQUILLA_PRUEBA.match(codigo)
         if m_boq:
             try:
                 temp = float(m_boq.group(2))
@@ -307,20 +360,31 @@ def leer_senales(lineas: Iterable[str]) -> dict:
     }
 
 
-def _tramos(pares: Iterable[tuple[float | None, float]]) -> list[dict]:
-    """Agrupa pares consecutivos `(z, valor)` con el mismo valor en tramos."""
+def _tramos(pares: Iterable[tuple]) -> list[dict]:
+    """Agrupa pares consecutivos `(z, valor)` o `(z, valor, capa)` con el mismo valor en tramos."""
     tramos: list[dict] = []
-    for z, valor in pares:
+    for item in pares:
+        if len(item) == 3:
+            z, valor, capa = item
+        else:
+            z, valor = item
+            capa = None
         if tramos and tramos[-1]["valor"] == valor:
             tramos[-1]["z_fin"] = z
             tramos[-1]["capas"] += 1
+            if capa is not None:
+                tramos[-1]["capa_hasta"] = capa
         else:
-            tramos.append({
+            fila: dict = {
                 "valor": valor,
                 "z_ini": z,
                 "z_fin": z,
                 "capas": 1,
-            })
+            }
+            if capa is not None:
+                fila["capa_desde"] = capa
+                fila["capa_hasta"] = capa
+            tramos.append(fila)
     return tramos
 
 
@@ -332,7 +396,7 @@ def _pasos_iguales(valores: list[float], tol: float) -> bool:
 
 
 def _cola_velocidad_creciente(senales: dict) -> tuple[list[dict], int]:
-    pares = [(c["z"], c["velocidad_mm_s"]) for c in senales["capas"] if c["velocidad_mm_s"] is not None]
+    pares = [(c["z"], c["velocidad_mm_s"], c.get("capa")) for c in senales["capas"] if c["velocidad_mm_s"] is not None]
     tv = _tramos(pares)
     if len(tv) <= 1:
         return [dict(t) for t in tv], len(pares)
@@ -474,6 +538,7 @@ def _escalones_flujo_maximo(senales: dict, cola: list[dict]) -> list[dict] | Non
             "z_ini": t["z_ini"],
             "z_fin": t["z_fin"],
             "capas": t["capas"],
+            **({"capa_desde": t["capa_desde"], "capa_hasta": t["capa_hasta"]} if "capa_desde" in t else {}),
         }
         for t in cola
     ]
@@ -603,6 +668,7 @@ def reconocer(lineas: Iterable[str]) -> dict:
         return {
             "reconocida": True,
             "tipo": tipo,
+            "unidad": UNIDAD_POR_TIPO_PRUEBA.get(tipo),
             "regla": nombre_regla,
             "version": VERSION_REGLAS,
             "escalones": escalones,
@@ -616,12 +682,8 @@ def reconocer(lineas: Iterable[str]) -> dict:
 
 
 def reconocer_archivo(ruta: str) -> dict:
-    """Lee un archivo `.gcode` o `.gcode.gz` y devuelve el resultado de `reconocer`."""
+    """Lee un archivo `.gcode` o `.gcode.gz` con tope de expansión y devuelve el resultado de `reconocer`."""
     try:
-        if str(ruta).lower().endswith(".gz"):
-            with gzip.open(ruta, "rt", encoding="utf-8", errors="replace") as archivo:
-                return reconocer(archivo)
-        with open(ruta, encoding="utf-8", errors="replace") as archivo:
-            return reconocer(archivo)
+        return reconocer(abrir_lineas_gcode(ruta))
     except Exception as exc:
         return _resultado_no_reconocida(f"no se pudo leer: {type(exc).__name__}")

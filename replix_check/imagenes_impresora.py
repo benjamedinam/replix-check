@@ -93,6 +93,9 @@ def _rutas_laminadores_actuales() -> tuple[Path, ...]:
                 candidatas.append(cand)
     except Exception:
         pass
+    # Dentro del anfitrión OrcaSlicer embebido no escanear instalaciones de otros laminadores
+    if "orca" in sys.modules:
+        return tuple(candidatas)
     for r in _RUTAS_LAMINADORES_DEFECTO:
         if r not in candidatas:
             candidatas.append(r)

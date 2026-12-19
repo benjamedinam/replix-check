@@ -27,6 +27,7 @@ def construir_parser() -> argparse.ArgumentParser:
     p.add_argument("--csv", help="Optional path to a real printer telemetry .csv or .csv.gz file.")
     p.add_argument("--height-mm", "--altura-mm", dest="altura_mm", type=float, default=None, help="Caliper-measured failure height in mm for Max Flowrate prints.")
     p.add_argument("--clean-ceiling", "--tope-sano", dest="tope_sano", type=float, default=None, help="Known clean volumetric ceiling in mm³/s (alternative to --height-mm).")
+    p.add_argument("--measured-flow", "--flujo-medido", dest="flujo_medido", type=float, default=None, help="Measured safe volumetric flow ceiling in mm³/s for operational margin calculation on any print.")
     p.add_argument("--profile-flow", "--flujo-perfil", dest="flujo_perfil", type=float, default=None, help="Normal profile max_volumetric_speed in mm³/s for reference.")
     p.add_argument("--printer", "--impresora", dest="impresora", default=None, help="Declared printer name (e.g. 'Elegoo Centauri Carbon 2').")
     p.add_argument("--nozzle-mm", "--boquilla-mm", dest="boquilla_mm", type=float, default=None, help="Declared nozzle diameter in mm (e.g. 0.4).")
@@ -78,6 +79,7 @@ def ejecutar(argv: list[str] | None = None) -> int:
     medicion = {
         "altura_mm": args.altura_mm,
         "tope_sano_mm3s": args.tope_sano,
+        "techo_medido_mm3s": args.flujo_medido,
     }
 
     resultado = diagnosticar(analisis, telemetria=telemetria, hardware=hardware, medicion=medicion)

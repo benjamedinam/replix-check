@@ -1,20 +1,12 @@
-"""Generador HTML 100 % offline de Replix Check v0.2 — Interfaz minimalista con ADN del logo 3DREPLIX®.
+"""Generador HTML 100 % offline de Replix Check v0.3.0 — Interfaz minimalista con ADN del logo 3DREPLIX®.
 
-Características clave v0.2:
-- Diseño ultra-limpio tipo instrumento de ingeniería (Oscuro y Claro, más acentos de estilo macOS / Win 11 / Orca
-  accesibles desde el menú Opciones) con ajuste exacto sin scroll forzado en 1366×780 y sin recortes en 1100×660.
-- Paleta directa del logo oficial de Replix Check / 3DREPLIX®:
-  * Azul de marca (`#7DD3FC`/`#38BDF8` oscuro · `#1E5BC6`/`#0284C7` claro) para curva normal y acciones.
-  * Verde esmeralda (`#10B981`/`#22C55E` · `#15803D`) para el límite seguro del perfil y estados OK.
-  * Coral (`#FF7956` · `#E85222`) reservado exclusivamente al exceso de flujo y bloqueos críticos.
-  * Ámbar (`#F7B955` · `#B86407`) para avisos físicos secundarios; gris punteado para datos sin declarar.
-- Gráfica SVG nítida (`vector-effect="non-scaling-stroke"`) para los 4 modos reales:
-  1. G-code normal (flujo por capa con recorte azul/coral sobre límite y banda de capas excedidas).
-  2. Primer uso sólo perfil (100 % honesto "Aún sin G-code", foto real de impresora + botones accionables).
-  3. Calibración Max Flowrate (barras interactivas + Vernier «Altura de falla» + Calidad 70 % / Velocidad 86 %).
-  4. Capa 2 con CSV real (estabilidad térmica con margen mínimo ±3 °C + ritmo plan/real trazable).
-- Cero popups (`Low risk`), cero emojis (100 % SVG), cero URLs externas (`http://`/`https://`), escape XSS estricto,
-  Mini Ficha PDF Carta de 1 hoja (`print-sheet`), panel Comunidad 100 % offline y traducción completa ES / EN.
+Características clave v0.3.0:
+- Todo el diseño minimalista v0.2 (Oscuro/Claro, estilos Replix/Win 11/Orca, ES/EN, PDF 1 hoja, Comunidad).
+- Barra «¿Falló a una altura? / Inspect height (mm)» para CUALQUIER G-code con marca coral en gráfica y
+  diagnóstico asimétrico en vivo (capas C-5..C+2 vs. línea base C-11..C-6) sin depender de Python.
+- Tira compacta «Triángulo de margen» (Perfil DECLARADO · G-CODE · Tu prueba MEDIDO) con input opcional.
+- Demos reales del taller anonimizadas en 1 clic desde la pantalla inicial y Opciones.
+- Cero popups (`Low risk`), cero emojis en el esqueleto HTML, cero URLs externas (`http://`/`https://`).
 """
 
 from __future__ import annotations
@@ -22,6 +14,8 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+
+from replix_check.casos_taller import obtener_casos_demo
 
 TEMAS_VALIDOS = (
     "macos27-dark",
@@ -76,17 +70,19 @@ def _ajustar_ritmo_heredado(datos: dict[str, Any]) -> dict[str, Any]:
 
 
 def generar_reporte_html(resultado: dict[str, Any], tema_inicial: str = "macos27-dark") -> str:
-    """Genera un archivo HTML autocontenido (cero CDN) minimalista v0.2 con temas Oscuro/Claro."""
+    """Genera un archivo HTML autocontenido (cero CDN) minimalista v0.3.0 con temas Oscuro/Claro."""
     if tema_inicial not in TEMAS_VALIDOS:
         tema_inicial = "macos27-dark"
     estilo_ini, modo_ini = tema_inicial.split("-", 1)
     datos_json = _json_seguro_en_script(_ajustar_ritmo_heredado(resultado))
+    demos_json = _json_seguro_en_script(obtener_casos_demo())
     titulo_archivo = str((resultado.get("contexto") or {}).get("archivo_gcode") or "Replix Check")
     titulo_safe = titulo_archivo.replace("<", "").replace(">", "")
 
     return (
         _PLANTILLA_HTML.replace("__TITULO__", titulo_safe)
         .replace("__DATOS_JSON__", datos_json)
+        .replace("__DEMOS_JSON__", demos_json)
         .replace("__ESTILO_INI__", estilo_ini)
         .replace("__MODO_INI__", modo_ini)
     )
@@ -214,12 +210,11 @@ body, h1, h2, p, figure, ul, dl, dd { margin: 0; }
 /* ================= ESTRUCTURA PRINCIPAL 100vh SIN RECORTE ================= */
 .app-frame {
   width: min(calc(100% - 2 * var(--edge)), 1500px);
-  height: 100vh;
-  height: 100dvh;
-  min-height: 590px;
+  min-height: 100vh;
+  min-height: 100dvh;
   margin-inline: auto;
   display: grid;
-  grid-template-rows: clamp(54px, 8.6vh, 80px) clamp(48px, 7.6vh, 72px) minmax(0, 1fr) clamp(40px, 6.2vh, 56px);
+  grid-template-rows: clamp(48px, 6.8vh, 66px) clamp(40px, 5.6vh, 54px) minmax(0, 1fr) clamp(34px, 4.8vh, 46px);
   position: relative;
 }
 .flex { display: flex; align-items: center; }
@@ -375,14 +370,14 @@ button:focus-visible, .vernier-sl:focus-visible { outline: 2px solid var(--brand
 .main-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) max(34%, 342px);
-  padding-block: clamp(18px, 3.6vh, 40px);
+  padding-block: clamp(10px, 1.8vh, 24px);
   min-height: 0;
 }
 .diagnosis {
   padding-right: var(--gutter);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(150px, 1fr) auto;
   min-width: 0;
   min-height: 0;
 }
@@ -413,25 +408,25 @@ button:focus-visible, .vernier-sl:focus-visible { outline: 2px solid var(--brand
 #btn-nozzle:not(.hidden) ~ #goal-pills .active { background: var(--panel); color: var(--ink); }
 
 h1.hero-title {
-  margin: clamp(6px, 1.1vh, 13px) 0 clamp(4px, 0.8vh, 10px);
-  font-size: clamp(28px, min(2.9vw, 5.1vh), 46px);
-  line-height: 1.14; letter-spacing: -0.042em; font-weight: 680;
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0.36em; overflow-wrap: anywhere;
+  margin: clamp(4px, 0.7vh, 8px) 0 clamp(3px, 0.5vh, 6px);
+  font-size: clamp(22px, min(2.35vw, 4.0vh), 36px);
+  line-height: 1.14; letter-spacing: -0.04em; font-weight: 680;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.34em; overflow-wrap: anywhere;
 }
 .hero-badge {
   color: var(--hot); background: var(--hot-tint);
-  font-size: 0.48em; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em;
+  font-size: 0.5em; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em;
   padding: 0.28em 0.52em 0.32em; border-radius: 7px; white-space: nowrap;
 }
 .hero-badge.ok { color: var(--safe); background: var(--safe-tint); }
 .hero-badge.warn { color: var(--amber); background: var(--amber-tint); }
 .hero-badge.info { color: var(--brand-blue); background: var(--soft); }
 
-.finding { color: var(--body); font-size: clamp(14px, 1.15vw, 17px); line-height: 1.4; overflow-wrap: anywhere; }
+.finding { color: var(--body); font-size: clamp(13.5px, 1.06vw, 15.5px); line-height: 1.38; overflow-wrap: anywhere; }
 .finding strong { color: var(--ink); font-weight: 650; }
 .advice {
-  margin-top: clamp(4px, 0.7vh, 8px); gap: 8px;
-  color: var(--body); font-size: clamp(13.5px, 1.05vw, 15.5px);
+  margin-top: clamp(3px, 0.5vh, 6px); gap: 8px;
+  color: var(--body); font-size: clamp(13px, 1vw, 14.5px);
 }
 .advice .icon { color: var(--brand-blue); stroke-width: 2; width: 17px; height: 17px; }
 .advice b { color: var(--brand-blue); font-weight: 650; }
@@ -439,9 +434,9 @@ h1.hero-title {
 /* ================= ÁREA DE GRÁFICA SVG NÍTIDA ================= */
 .plot-figure {
   display: grid;
-  padding: clamp(36px, 6.2vh, 62px) 12px clamp(40px, 6.8vh, 68px) 44px;
+  padding: clamp(28px, 4.2vh, 42px) 12px clamp(28px, 4.2vh, 42px) 44px;
   font-size: var(--axis); color: var(--muted); line-height: 1.15; font-weight: 500;
-  min-height: 0; position: relative;
+  min-height: 155px; position: relative;
 }
 .plot-figure.is-empty { padding: clamp(14px, 2.6vh, 26px) 0; }
 .plot-box { position: relative; width: 100%; height: 100%; min-height: 0; }
@@ -467,6 +462,86 @@ h1.hero-title {
   width: 44px; padding: 2px 4px; border: 1px solid var(--outline); border-radius: 5px;
   background: var(--panel); color: var(--ink); font: inherit; font-weight: 700; text-align: center;
 }
+.height-in { width: 58px; }
+.height-unit { font-size: 12px; color: var(--muted); }
+.origin-tag {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
+  background: var(--panel); border: 1px solid var(--rule); color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap;
+}
+.origin-tag.is-measured { color: var(--brand-blue); border-color: var(--brand-blue); }
+.origin-tag.is-derived { color: var(--safe); }
+.origin-tag.is-na { color: var(--quiet); border-style: dashed; }
+.conv-note { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.clear-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border-radius: 5px;
+  border: 1px solid var(--outline); background: var(--panel); color: var(--ink);
+  font: inherit; font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+.clear-btn:hover { background: var(--soft); }
+.demo-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px;
+  margin-bottom: 6px; padding: 4px 9px; border-radius: var(--rad);
+  background: var(--soft); border: 1px solid var(--outline); font-size: 12px; color: var(--body);
+}
+.demo-bar-lbl { font-weight: 700; color: var(--ink); white-space: nowrap; }
+.demo-pill {
+  height: 23px; padding-inline: 8px; border-radius: 5px; border: 1px solid var(--outline);
+  background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+}
+.demo-pill:hover { background: var(--soft); }
+.demo-pill.active { background: var(--action); color: var(--on-action); border-color: var(--action); }
+.demo-pill.exit { margin-left: auto; }
+.margin-triangle {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 14px;
+  padding: 5px 10px; border-radius: var(--rad);
+  background: var(--panel); border: 1px solid var(--rule); font-size: 12px; color: var(--body);
+}
+.mt-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.mt-item strong { color: var(--ink); font-weight: 700; }
+.mt-sep { width: 1px; height: 14px; background: var(--rule); flex-shrink: 0; }
+.mt-input {
+  width: 58px; padding: 1px 4px; border: 1px solid var(--outline); border-radius: 4px;
+  background: var(--page); color: var(--ink); font: inherit; font-size: 12px; font-weight: 700; text-align: center;
+}
+.mt-delta { font-weight: 700; color: var(--safe); }
+.mt-delta.is-hot { color: var(--hot); }
+.mt-delta.is-warn { color: var(--amber); }
+.pl-height-lbl {
+  background: var(--hot-tint); border: 1px solid var(--excess); color: var(--hot);
+  padding: 2px 7px; border-radius: 5px; font-size: 12px; font-weight: 700;
+  transform: translateX(-50%); bottom: calc(100% + 5px); pointer-events: none;
+}
+.height-report-summary {
+  margin-top: 6px; font-size: 12.5px; line-height: 1.4; color: var(--body);
+}
+.height-report-list {
+  list-style: none; padding: 0; margin-top: 8px; display: grid; gap: 8px;
+  max-height: clamp(135px, 28vh, 235px); overflow-y: auto; padding-right: 4px;
+}
+.obj-picker {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  margin-top: 6px;
+}
+.more-findings-btn {
+  margin-top: 6px; height: 26px; padding-inline: 10px; font-size: 12px;
+}
+.mt-item.is-hot strong { color: var(--hot); }
+.mt-item.is-warn strong { color: var(--amber); }
+.height-report-list li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 2px;
+  align-items: start; font-size: 12.5px; line-height: 1.35;
+  padding-left: 8px; border-left: 2px solid var(--excess);
+}
+.height-report-list li.is-measured { border-left-color: var(--brand-blue); }
+.height-report-list li.is-empty {
+  grid-template-columns: minmax(0, 1fr); border-left-color: var(--outline); color: var(--muted);
+}
+.height-report-list .hr-title { font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.height-report-list .hr-detail { grid-column: 1 / -1; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .pl-limit, .pl-fail {
   background: var(--page); border: 1px solid var(--outline); padding: 3px 7px;
   border-radius: 6px; font-size: max(12px, 1em); font-weight: 700; pointer-events: none;
@@ -498,10 +573,10 @@ h1.hero-title {
 .empty-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
 /* ================= ZONA DE ACCIÓN (VERNIER + BOTÓN COPIAR) ================= */
-.bottom-actions { display: flex; flex-direction: column; gap: 10px; }
+.bottom-actions { display: flex; flex-direction: column; gap: 6px; }
 .vernier-strip {
-  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 9px 13px; border-radius: var(--rad);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 6px 11px; border-radius: var(--rad);
   background: var(--soft); border: 1px solid var(--rule);
   font-size: var(--small);
 }
@@ -526,10 +601,10 @@ h1.hero-title {
 }
 .nozzle-tip strong { display: block; color: var(--ink); margin-top: 4px; }
 .copy-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   border: none; border-radius: var(--rad);
-  height: clamp(40px, 5.8vh, 50px); padding: 0 clamp(15px, 1.4vw, 22px);
-  font: inherit; font-size: clamp(13.5px, 1.08vw, 15.5px); font-weight: 650;
+  height: clamp(34px, 4.6vh, 42px); padding: 0 clamp(13px, 1.2vw, 18px);
+  font: inherit; font-size: clamp(13px, 1.02vw, 14.5px); font-weight: 650;
   color: var(--on-action); background: var(--action); cursor: pointer; white-space: nowrap;
   transition: filter 0.14s ease, transform 0.1s ease;
 }
@@ -543,7 +618,16 @@ h1.hero-title {
   padding-left: var(--gutter);
   border-left: 1px solid var(--rule);
   display: flex; flex-direction: column; justify-content: space-between;
-  gap: 12px; min-width: 0; min-height: 0; overflow-y: auto;
+  gap: 10px; min-width: 0; min-height: 0; overflow-y: auto;
+}
+.side-col:has(#sec-telemetry:not(.hidden)) {
+  gap: 7px;
+}
+.side-col:has(#sec-telemetry:not(.hidden)) .clean-list {
+  gap: 6px; margin-top: 6px;
+}
+.side-col:has(#sec-telemetry:not(.hidden)) .height-report-list {
+  max-height: 112px;
 }
 .side-section { min-width: 0; }
 .side-h2 {
@@ -627,14 +711,18 @@ h1.hero-title {
   .empty-stage { padding: 12px; gap: 12px; }
   .empty-btns button { padding-inline: 8px; }
 }
+@media (max-height: 820px) {
+  .height-report-list { max-height: 175px; }
+}
 @media (max-height: 700px) {
-  .main-split { padding-block: 3.1vh; }
-  .clean-list { gap: 12px; margin-top: 13px; }
-  .plot-figure { padding-block: 36px 42px; }
-  .pl-layer, .pl-x { top: calc(100% + 10px); }
+  .main-split { padding-block: 10px; }
+  .clean-list { gap: 8px; margin-top: 8px; }
+  .height-report-list { max-height: 112px; }
+  .plot-figure { padding-block: 26px 26px; min-height: 140px; }
+  .pl-layer, .pl-x { top: calc(100% + 9px); }
   .pl-bound::before { bottom: calc(100% + 6px); }
-  .side-col { gap: 9px; }
-  .bottom-actions { gap: 7px; }
+  .side-col { gap: 7px; }
+  .bottom-actions { gap: 5px; }
 }
 @media screen and (max-width: 1010px) {
   .app-frame { width: calc(100% - 36px); height: auto; grid-template-rows: auto; }
@@ -783,6 +871,12 @@ h1.hero-title {
     <main class="main-split">
       <section class="diagnosis" aria-labelledby="hero-h1">
         <div class="diag-head">
+          <div id="demo-bar" class="demo-bar hidden" role="region" aria-label="Modo demostración">
+            <span id="demo-bar-lbl" class="demo-bar-lbl"></span>
+            <button id="demo-btn-1" type="button" class="demo-pill" onclick="abrirDemo('by_object_14_4')"></button>
+            <button id="demo-btn-2" type="button" class="demo-pill" onclick="abrirDemo('asa_max_flow_csv')"></button>
+            <button id="demo-btn-exit" type="button" class="demo-pill exit" onclick="salirDemo()"></button>
+          </div>
           <div class="status-row">
             <p id="diag-status" class="flex status"></p>
             <div id="chart-mode-pills" class="mode-switch hidden">
@@ -800,13 +894,18 @@ h1.hero-title {
         </figure>
 
         <div class="bottom-actions">
+          <div id="margin-triangle" class="margin-triangle hidden" aria-label="Triángulo de margen operativo"></div>
           <div id="vernier-strip" class="vernier-strip hidden">
             <label for="vernier-sl" id="lbl-vernier" class="vernier-lbl"></label>
-            <input id="vernier-sl" type="range" class="vernier-sl" min="0.5" max="16.5" step="0.1" oninput="onSlider(this.value)" />
-            <span id="vernier-val" class="vernier-val mono">—</span>
+            <input id="vernier-sl" type="range" class="vernier-sl" min="0" max="16.5" step="0.1" oninput="onHeightInput(this.value)" />
+            <input id="height-num" type="number" class="margin-in height-in mono" min="0" max="16.5" step="0.1" placeholder="mm" aria-label="Z mm" oninput="onHeightInput(this.value)" />
+            <span class="height-unit mono">mm</span>
+            <span id="height-origin" class="origin-tag is-measured"></span>
+            <button id="height-clear" type="button" class="clear-btn hidden" onclick="clearHeight()" aria-label="Limpiar altura">×</button>
+            <span id="vernier-val" class="vernier-val mono hidden">—</span>
             <span id="vernier-caps" class="vernier-caps mono"></span>
           </div>
-          <div class="flex actions-row">
+          <div id="actions-row" class="flex actions-row">
             <button id="btn-nozzle" type="button" class="copy-btn hidden" aria-expanded="false" aria-controls="nozzle-tip" onclick="toggleNozzle()"></button>
             <div id="nozzle-tip" class="nozzle-tip hidden" role="status"></div>
             <div id="goal-pills" class="mode-switch hidden" role="group">
@@ -817,6 +916,7 @@ h1.hero-title {
               <span id="lbl-margin"></span>
               <input id="pct-margin" class="margin-in mono" type="number" min="50" max="95" step="1" value="86" oninput="onMarginInput(this.value)" />%
             </label>
+            <span id="margin-conv-note" class="conv-note hidden"></span>
             <button id="btn-copy" type="button" class="copy-btn" onclick="copyOrca()">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.3" y="8.3" width="13" height="13" rx="2.3"/><path d="M15.7 5V4.9a2.2 2.2 0 0 0-2.2-2.2H4.9a2.2 2.2 0 0 0-2.2 2.2v8.6a2.2 2.2 0 0 0 2.2 2.2H5"/></svg>
               <span id="copy-label" aria-live="polite"></span>
@@ -827,6 +927,15 @@ h1.hero-title {
       </section>
 
       <aside class="side-col" aria-label="Revisión física">
+        <section id="sec-height-report" class="side-section hidden">
+          <h2 class="flex side-h2"><span id="lbl-height-report"></span> <span id="badge-height-report" class="count-pill"></span></h2>
+          <div id="height-obj-picker" class="obj-picker hidden"></div>
+          <p id="height-report-summary" class="height-report-summary"></p>
+          <ul id="list-height-changes" class="height-report-list"></ul>
+        </section>
+
+        <hr id="hr-height-report" class="side-hr hidden" />
+
         <section id="sec-telemetry" class="side-section hidden">
           <h2 class="flex side-h2"><span id="lbl-telemetry"></span></h2>
           <ul id="list-telemetry" class="clean-list"></ul>
@@ -837,6 +946,7 @@ h1.hero-title {
         <section class="side-section">
           <h2 class="flex side-h2"><span id="lbl-findings"></span> <span id="cnt-findings" class="count-pill">0</span></h2>
           <ul id="list-findings" class="clean-list"></ul>
+          <button id="btn-more-findings" type="button" class="ui-btn more-findings-btn hidden" onclick="toggleMoreFindings()"></button>
         </section>
 
         <hr class="side-hr" />
@@ -880,6 +990,12 @@ h1.hero-title {
         <button id="btn-csv-orca" type="button" class="opt-item" onclick="abrirSelectorCsv(); cerrarMenus();">
           <span id="lbl-opt-csv"></span>
           <span id="lbl-opt-csv-sub" class="opt-sub"></span>
+        </button>
+      </li>
+      <li>
+        <button id="b-demo" type="button" class="opt-item" onclick="abrirDemo('by_object_14_4'); cerrarMenus();">
+          <span id="lbl-opt-demo"></span>
+          <span id="lbl-opt-demo-sub" class="opt-sub"></span>
         </button>
       </li>
       <li>
@@ -1017,6 +1133,7 @@ h1.hero-title {
 
 <script>
 let DATOS = __DATOS_JSON__;
+const DEMOS_TALLER = __DEMOS_JSON__;
 
 const SVG_IC = {
   warn: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4.2a1.95 1.95 0 0 1 3.4 0l8.2 14.1a1.95 1.95 0 0 1-1.7 2.9H3.8a1.95 1.95 0 0 1-1.7-2.9zM12 9v4.8M12 17h.01"/></svg>',
@@ -1117,6 +1234,39 @@ const I18N = {
     cleanCeiling: "Tope sano",
     goalBase: "del tope sano",
     marginLbl: "Objetivo",
+    convEditable: "Convención editable",
+    inspectHeightLbl: "¿Falló a una altura?",
+    originMeasured: "MEDIDO",
+    originDeclared: "DECLARADO",
+    originGcode: "G-CODE",
+    originDerived: "DERIVADO",
+    originNA: "Sin medir",
+    notMeasurable: "Sin medir",
+    clearHeightAria: "Limpiar altura",
+    mtProfile: "Perfil",
+    mtGcode: "G-code",
+    mtYours: "Tu prueba",
+    mtNearCap: "del tiempo ≥ 85 %",
+    mtMargin: "Margen",
+    mtCalibSummary: "Calibración",
+    mtCalibRec: "Inicial rec.",
+    mtMeasuredPh: "—",
+    hrTitle: "Qué cambió cerca de {z}\u00a0mm",
+    hrLayers: "capas {a}–{b}",
+    hrEmpty: "El G-code no cambió de forma relevante en estas capas; revisa causa mecánica o de filamento (agarre del extrusor, atasco parcial o humedad).",
+    hrOneChange: "1 cambio observable cerca de Z = {z} mm (capas {a}–{b}).",
+    hrManyChanges: "{n} cambios observables cerca de Z = {z} mm (capas {a}–{b}).",
+    hrOutOfRange: "Altura fuera de rango (máx. {z} mm).",
+    hrObjLbl: "Pieza",
+    optDemo: "Ver recreación del taller",
+    optDemoSub: "2 demos",
+    demoBarLbl: "Recreación anonimizada basada en un caso del taller",
+    demoCase1: "Caso 1: Falla Z / by object",
+    demoCase2: "Caso 2: ASA Max Flow + CSV",
+    demoExit: "Volver a mis datos",
+    demoTryBtn: "Ver recreación del taller",
+    moreFindingsTpl: "Ver {n} adicionales",
+    lessFindings: "Mostrar menos",
     telemetryH: "Telemetría CSV",
     measureFirst: "Marca la altura de la primera falla para calcular el tope sano.",
     noCleanStep: "Falló el primer escalón. Repite la prueba con un flujo inicial menor.",
@@ -1180,7 +1330,7 @@ const I18N = {
     commTitle: "Comunidad 3DREPLIX® · Sugerencias",
     commSub: "100 % offline · sin internet · Cuautitlán Izcalli, México",
     commLeftH: "1. Resumen anónimo de esta lectura (opcional)",
-    commLeftDesc: "Sin nombres de archivo, sin STL ni IPs. Sólo parámetros y mediciones si decides compartir un caso.",
+    commLeftDesc: "Sin nombres de archivo, sin STL ni IPs. Los campos de texto libre pueden contener datos personales si los escribes manualmente.",
     commOutLbl: "¿Cómo salió esta impresión?",
     commOutcomes: [["ok","Salió bien ✓"],["underextrusion","Subextrusión"],["warping","Warping / despegue"],["thermal_drop","Caída térmica"],["other","Otro / sólo pre-vuelo"]],
     commWishLbl: "¿Qué parámetro o falla te gustaría que Replix Check revise?",
@@ -1262,6 +1412,39 @@ const I18N = {
     cleanCeiling: "Clean ceiling",
     goalBase: "of clean ceiling",
     marginLbl: "Target",
+    convEditable: "Editable convention",
+    inspectHeightLbl: "Inspect height (mm)",
+    originMeasured: "MEASURED",
+    originDeclared: "DECLARED",
+    originGcode: "G-CODE",
+    originDerived: "DERIVED",
+    originNA: "Not measured",
+    notMeasurable: "Not measured",
+    clearHeightAria: "Clear height",
+    mtProfile: "Profile",
+    mtGcode: "G-code",
+    mtYours: "Your test",
+    mtNearCap: "of time ≥ 85%",
+    mtMargin: "Margin",
+    mtCalibSummary: "Calibration",
+    mtCalibRec: "Recommended",
+    mtMeasuredPh: "—",
+    hrTitle: "Changes near {z}\u00a0mm",
+    hrLayers: "layers {a}–{b}",
+    hrEmpty: "No relevant G-code changes in these layers; check mechanical or filament causes (extruder grip, partial clog, or moisture).",
+    hrOneChange: "1 observable change near Z = {z} mm (layers {a}–{b}).",
+    hrManyChanges: "{n} observable changes near Z = {z} mm (layers {a}–{b}).",
+    hrOutOfRange: "Height out of range (max {z} mm).",
+    hrObjLbl: "Object",
+    optDemo: "Try workshop demo",
+    optDemoSub: "2 demos",
+    demoBarLbl: "Anonymized recreation based on a workshop case",
+    demoCase1: "Case 1: Z fail / by object",
+    demoCase2: "Case 2: ASA Max Flow + CSV",
+    demoExit: "Back to my data",
+    demoTryBtn: "Try workshop demo",
+    moreFindingsTpl: "Show {n} more",
+    lessFindings: "Show fewer",
     telemetryH: "Print telemetry (CSV)",
     measureFirst: "Set the first failure height to calculate the clean ceiling.",
     noCleanStep: "The first step failed. Repeat the test with a lower starting flow.",
@@ -1325,7 +1508,7 @@ const I18N = {
     commTitle: "3DREPLIX® Community · Feedback",
     commSub: "100% offline · zero network · Cuautitlán Izcalli, Mexico",
     commLeftH: "1. Anonymous print snapshot (opt-in)",
-    commLeftDesc: "No filenames, STLs, IPs, or secrets. Only measured parameters if you choose to share a case.",
+    commLeftDesc: "No filenames, STLs, or IPs. Avoid typing personal details into free-text fields before sharing.",
     commOutLbl: "How did this print turn out?",
     commOutcomes: [["ok","Printed well ✓"],["underextrusion","Under-extrusion"],["warping","Warping / lift"],["thermal_drop","Thermal drop"],["other","Other / pre-flight only"]],
     commWishLbl: "What G-code or telemetry check should Replix Check add next?",
@@ -1388,7 +1571,21 @@ const state = {
   copiedTimer: null,
   orcaVersion: 0,
   fuenteTxt: "",
-  alturaMm: (DATOS.flujo || {}).altura_vernier_mm ?? null
+  demoId: DATOS.es_demo ? (DATOS.demo_id || "demo") : null,
+  datosUsuario: null,
+  alturaUsuario: null,
+  medidoUsuario: null,
+  fuenteUsuario: "",
+  goalUsuario: "speed",
+  marginPctUsuario: 86,
+  chartModeUsuario: "auto",
+  objIdxUsuario: null,
+  objIdxSel: (DATOS.inspeccion_altura && DATOS.inspeccion_altura.disponible && DATOS.inspeccion_altura.obj_idx != null)
+    ? Number(DATOS.inspeccion_altura.obj_idx)
+    : (DATOS.obj_idx_sugerido != null ? Number(DATOS.obj_idx_sugerido) : null),
+  mostrarTodosHallazgos: false,
+  medidoOverride: null,
+  alturaMm: (DATOS.flujo || {}).altura_vernier_mm ?? ((DATOS.inspeccion_altura || {}).disponible ? DATOS.inspeccion_altura.altura_mm : null)
 };
 
 const TIENE_PUENTE_ORCA = typeof window !== "undefined" && window.orca && typeof window.orca.postMessage === "function";
@@ -1589,28 +1786,137 @@ function traducirTextoDinamico(txt) {
     [" sobre rango)", " over range)"],
     [" fuera de rango", " out of range"],
     ["Cama a ", "Bed at "],
+    ["Conecta un CSV real para medir estabilidad del calentador.", "Attach a real CSV to measure heater stability."],
+    ["Sin CSV real para comparar tiempo ejecutado vs. G-code.", "No real CSV attached to compare actual vs. sliced runtime."],
+    ["Falta medida física de flujo máximo.", "Missing caliper measurement of max flow."],
+    ["No se observó caída térmica sostenida en las muestras disponibles", "No sustained thermal drop observed in available samples"],
+    [" muestras en ", " samples over "],
+    [" muestras / ", " samples / "],
+    ["; mínimo ", "; minimum "],
+    [" para descartar caída térmica.", " to rule out thermal sag."],
+    ["Cobertura insuficiente en CSV (", "Insufficient CSV coverage ("],
+    ["(cobertura CSV insuficiente)", "(insufficient CSV coverage)"],
+    ["Evaluado sólo con G-code y medida física; conecta CSV para revisar estabilidad térmica.", "Evaluated from G-code + caliper only; attach CSV to check thermal stability."],
+    ["Tope por vernier (sin cobertura térmica suficiente).", "Caliper ceiling (insufficient thermal coverage)."],
+    ["Punto de partida sugerido: ", "Suggested starting point: "],
+    [" (objetivo ajustable).", " (editable target)."],
+    ["revisa capacidad de fusión o arrastre/patinamiento de extrusor", "check melt capacity or extruder grip/slip"],
+    ["Posible interferencia entre objetos", "Possible by-object interference"],
+    ["Holgura baja entre objetos", "Low by-object clearance"],
+    ["Cobertura geométrica parcial por objeto (revisión inconclusa)", "Partial by-object geometry coverage (incomplete check)"],
+    ["El archivo superó el límite de 250,000 segmentos del mapa 2D por objeto; los traslados posteriores no quedaron cubiertos. Revisa la vista previa en OrcaSlicer antes de imprimir.", "File exceeded the 250,000-segment 2D map limit; later travels were not covered. Inspect toolpaths in OrcaSlicer preview before printing."],
+    ["Revisa manualmente los traslados entre objetos en la vista previa de OrcaSlicer antes de imprimir.", "Manually inspect by-object travels in OrcaSlicer preview before printing."],
+    ["1 traslado presenta posible interferencia (", "1 travel move shows possible interference ("],
+    [" traslados presentan posible interferencia (hasta ", " travel moves show possible interference (up to "],
+    ["presenta posible interferencia", "shows possible interference"],
+    ["presentan posible interferencia", "show possible interference"],
+    ["Recomendación: eleva Z-hop adicional al menos ", "Recommendation: add extra Z-hop of at least "],
+    ["Eleva Z-hop adicional al menos ", "Add extra Z-hop of at least "],
+    ["Aumenta Z-hop, vuelve a laminar y verifica el orden de impresión por objeto.", "Increase Z-hop, re-slice, and verify sequential object order."],
+    ["vuelve a laminar y verifica la trayectoria.", "re-slice and verify the toolpath."],
+    ["Recomendación: aumenta Z-hop, vuelve a laminar y verifica la trayectoria.", "Recommendation: increase Z-hop, re-slice, and verify the toolpath."],
+    ["Formato G-code no compatible (0 capas detectadas)", "Unsupported G-code format (0 layers detected)"],
+    ["El archivo contiene extrusión pero ningún marcador de capa reconocible (;LAYER_CHANGE / ; CHANGE_LAYER). No se puede emitir un pre-vuelo verde.", "The file contains extrusion moves but no recognizable layer markers (;LAYER_CHANGE / ; CHANGE_LAYER). Cannot issue a green pre-flight."],
+    ["Se encontraron movimientos de extrusión pero ningún marcador de capa reconocible (;LAYER_CHANGE / ; CHANGE_LAYER).", "Extrusion moves were found but no recognizable layer markers (;LAYER_CHANGE / ; CHANGE_LAYER)."],
+    ["Verifica que el G-code provenga de OrcaSlicer, Bambu Studio o PrusaSlicer con comentarios de capa habilitados.", "Verify the G-code comes from OrcaSlicer, Bambu Studio, or PrusaSlicer with layer comments enabled."],
+    ["Verifica que el G-code incluya marcadores de capa (;LAYER_CHANGE / ; CHANGE_LAYER).", "Verify the G-code includes layer markers (;LAYER_CHANGE / ; CHANGE_LAYER)."],
+    ["Discrepancia entre boquilla del G-code y perfil activo", "Nozzle mismatch between G-code and active profile"],
+    ["Se detectó ", "Detected "],
+    ["diámetro G-code ", "G-code diameter "],
+    ["material G-code ", "G-code material "],
+    [" vs. perfil activo ", " vs. active profile "],
+    [". Confirma la boquilla instalada y vuelve a laminar.", ". Confirm the installed nozzle and re-slice."],
+    ["Confirma la boquilla instalada físicamente en la impresora y vuelve a laminar con el perfil correcto.", "Confirm the physically installed nozzle and re-slice with the matching profile."],
+    [" desgasta el latón (G-code y perfil). Cambia a acero endurecido antes de imprimir.", " wears down brass (G-code & profile). Switch to hardened steel before printing."],
+    [" desgasta el latón (G-code). Cambia a acero endurecido antes de imprimir.", " wears down brass (G-code). Switch to hardened steel before printing."],
+    [" desgasta el latón (perfil activo). Cambia a acero endurecido antes de imprimir.", " wears down brass (active profile). Switch to hardened steel before printing."],
+    ["Pico máximo (", "Max peak ("],
+    [") rebasa tu techo medido (", ") exceeds your measured ceiling ("],
+    [") rebasa tu techo operativo (", ") exceeds your target ceiling ("],
+    ["Aunque el percentil P98 sea ", "Even though P98 is "],
+    ["Hay tramos por encima del límite", "Some segments exceed the limit"],
+    [", el máximo real de extrusión excede tu referencia medida.", ", actual max extrusion exceeds your measured reference."],
+    ["El pico máximo supera tu techo operativo; baja velocidad o revisa las capas pico.", "Max peak exceeds your target ceiling; lower speed or inspect peak layers."],
+    ["Exceso detectado por slot activo (tolerancia heurística +15 %): ", "Excess detected per active slot (heuristic +15% tolerance): "],
+    [". Revisa el perfil o scripts de posprocesado.", ". Check your profile or post-processing scripts."],
+    [" Nota: este límite es el mínimo entre los slots activos; valida cada herramienta por separado.", " Note: this limit is the lowest across active slots; verify each tool separately."],
+    ["El perfil incluye ", "Profile includes "],
+    [" y PLA con cama a ", " and PLA with bed at "],
+    ["Confirma qué material imprime la primera capa y si el PLA sólo se utiliza como interfaz de soporte.", "Confirm which material prints Layer 1 and whether PLA is used strictly as support interface."],
+    ["Confirma qué material imprime la primera capa y si el PLA sólo se usa como interfaz de soporte.", "Confirm which material prints Layer 1 and whether PLA is used strictly as support interface."],
+    [" desde ~", " starting near "],
+    [" desde capa ", " starting at layer "],
+    [" (el acero endurecido transfiere menos calor que latón/alto flujo)", " (hardened steel conducts less heat than brass/high-flow)"],
+    [" °C mín", " °C min"],
+    ["Baja el flujo máximo debajo del punto de caída, revisa PID/calcetín o cambia a boquilla de alto flujo.", "Lower max volumetric speed below the drop point, check PID/silicone sock, or switch to a high-flow nozzle."],
+    ["La transferencia térmica de la boquilla/hotend limita el flujo.", "Nozzle/hotend heat transfer limits volumetric flow."],
+    ["Plan/real = ", "Planned/actual = "],
+    [" s planeados; revisar aceleración).", " s planned; check acceleration)."],
+    ["Subir el flujo máximo en Orca no acelerará esta pieza; revisa aceleración/límites del firmware.", "Raising max flow in Orca won't speed up this print; check firmware acceleration/limits."],
+    ["Hubo pausa durante la sesión; el ritmo no se evalúa.", "Pause recorded during session; runtime pace not evaluated."],
+    ["Incompleta", "Incomplete"],
+    ["Supera el 90 % de la boquilla (", "Exceeds 90% of nozzle ("],
+    ["): riesgo alto de mala unión.", "): high risk of poor layer bonding."],
+    ["Supera el 75 % de la boquilla (", "Exceeds 75% of nozzle ("],
+    ["); vigila unión entre capas.", "); watch layer bonding."],
+    [" % de boquilla)", "% of nozzle)"],
+    ["Baja la altura de capa a ≤ 75 % del diámetro de la boquilla.", "Lower layer height to ≤ 75% of nozzle diameter."],
+    ["Temperatura muy baja para este polímero: alto riesgo de despegue.", "Too cold for this polymer: high risk of bed detachment."],
+    ["Sube la temperatura de cama según la hoja técnica del polímero.", "Raise bed temperature to match the filament datasheet."],
+    ["Activa el ventilador de capa en PLA para evitar voladizos deformados.", "Enable part cooling fan for PLA to prevent curling on overhangs."],
+    [" bajo rango)", " below range)"],
+    ["Posible conflicto de materiales", "Possible material conflict"],
+    ["tolerancia heurística +15 %", "heuristic +15% tolerance"],
+    ["AMARILLO", "AMBER"],
+    ["ROJO", "RED"],
+    ["VERDE", "GREEN"],
+    ["MEDIDO", "MEASURED"],
+    ["DECLARADO", "DECLARED"],
+    ["DERIVADO", "DERIVED"],
+    ["NO_EVALUABLE", "Not measured"],
+    ["MIXTA", "MIXED"],
+    ["RECREACION_DEMO", "DEMO_RECREATION"],
+    ["CoreXY cerrada (demo)", "Enclosed CoreXY (demo)"],
+    ["PLA multi-color (demo)", "Multi-color PLA (demo)"],
+    ["Recreación anonimizada basada en un caso del taller", "Anonymized recreation based on a workshop case"],
+    ["POSICION_GCODE", "G-CODE POSITION"],
+    ["CAPA", "LAYER"],
+    ["Convención editable", "Editable convention"],
     [" para ", " for "],
     [" en ", " on "],
     [" avisos", " warnings"],
     [" aviso", " warning"],
     ["capas", "layers"],
+    ["acero_endurecido", "hardened steel"],
+    ["acero_inoxidable", "stainless steel"],
     ["acero endurecido", "hardened steel"],
+    ["laton", "brass"],
     ["latón", "brass"],
+    ["hasta ", "up to "],
+    ["traslados", "travel moves"],
     ["(sin telemetría)", "(no telemetry)"],
     ["Listo", "Ready"]
   ];
   for (const [es, en] of pares) {
     if (out.includes(es)) out = out.split(es).join(en);
   }
+  out = out.replace(/^Capa (?=\d)/, "Layer ");
   return out;
+}
+
+function esPruebaFlujoMaximo() {
+  const pr = DATOS.prueba || {};
+  return !!(pr.reconocida && pr.tipo === "FLUJO_MAXIMO");
 }
 
 function resolverAlturaLocal(escalones, alt) {
   if (!escalones || !escalones.length || alt == null) return null;
+  const zVals = escalones.map(e => e.z_hasta).filter(z => z != null && isFinite(Number(z))).map(Number);
+  if (zVals.length && alt > Math.max(...zVals) + 0.5) return null;
   let falla = null, sano = null;
   for (let i = 0; i < escalones.length; i++) {
     const e = escalones[i];
-    if (e.z_hasta != null && e.z_hasta >= alt) {
+    if (e.z_hasta != null && Number(e.z_hasta) >= alt) {
       falla = e; sano = i > 0 ? escalones[i - 1] : null; break;
     }
   }
@@ -1618,15 +1924,38 @@ function resolverAlturaLocal(escalones, alt) {
   return { tope: sano ? sano.valor : null, falla: falla.valor };
 }
 
-function metricasActuales() {
-  const esc = (DATOS.prueba && DATOS.prueba.escalones_resumen) || [];
-  let tope = (DATOS.flujo || {}).tope_sano_mm3s;
-  let falla = (DATOS.flujo || {}).falla_mm3s;
-  if (esc.length && state.alturaMm != null) {
-    const r = resolverAlturaLocal(esc, state.alturaMm);
-    if (r) { tope = r.tope; falla = r.falla; }
+function techoEfectivo(m) {
+  if (state.medidoOverride != null && isFinite(state.medidoOverride) && state.medidoOverride > 0) {
+    return +Number(state.medidoOverride).toFixed(2);
   }
-  const calcular = pct => tope != null ? +(tope * (pct / 100)).toFixed(1) : null;
+  if (esPruebaFlujoMaximo() && m && m.tope != null && isFinite(m.tope) && m.tope > 0) {
+    return +Number(m.tope).toFixed(2);
+  }
+  if (!esPruebaFlujoMaximo() && DATOS.margen_operativo && DATOS.margen_operativo.medido_mm3s != null) {
+    const v = Number(DATOS.margen_operativo.medido_mm3s);
+    return isFinite(v) && v > 0 ? +v.toFixed(2) : null;
+  }
+  return null;
+}
+
+function metricasActuales() {
+  const pr = DATOS.prueba || {};
+  const esFlujo = esPruebaFlujoMaximo();
+  const unidad = pr.reconocida ? (pr.unidad || (esFlujo ? "mm³/s" : null)) : null;
+  const esc = esFlujo ? (pr.escalones_resumen || []) : [];
+  let tope = null;
+  let falla = null;
+  if (esFlujo) {
+    if (esc.length && state.alturaMm != null) {
+      const r = resolverAlturaLocal(esc, state.alturaMm);
+      if (r) { tope = r.tope; falla = r.falla; }
+    } else if (state.alturaMm != null) {
+      tope = (DATOS.flujo || {}).tope_sano_mm3s ?? null;
+      falla = (DATOS.flujo || {}).falla_mm3s ?? null;
+    }
+  }
+  const techo = techoEfectivo({ tope });
+  const calcular = pct => techo != null ? +(techo * (pct / 100)).toFixed(1) : null;
   const q = calcular(PORCENTAJE_TOPE.quality);
   const s = calcular(PORCENTAJE_TOPE.speed);
   const activePct = Math.max(50, Math.min(95, Number(state.marginPct) || PORCENTAJE_TOPE[state.goal]));
@@ -1634,26 +1963,56 @@ function metricasActuales() {
   const pref = (DATOS.flujo || {}).perfil_actual_mm3s;
   const sliceP98 = (DATOS.flujo || {}).flujo_pico_p98_gcode_mm3s;
   let estPref = "NO_EVALUABLE";
-  if (tope != null && pref != null) {
-    estPref = pref <= s ? "SOBRADO" : (pref <= tope ? "AL_LIMITE" : "EXCEDIDO");
+  if (techo != null && pref != null) {
+    estPref = pref <= s ? "SOBRADO" : (pref <= techo ? "AL_LIMITE" : "EXCEDIDO");
   }
-  return { tope, falla, q, s, active, activePct, pref, sliceP98, estPref };
+  return { tope, techo, falla, q, s, active, activePct, pref, sliceP98, estPref, esFlujo, unidad };
 }
 
 function valorFlujoCopiar(m) {
-  return m.active != null ? m.active : m.pref;
+  return m.active != null ? m.active : null;
 }
 
-// Una lectura nueva del Vernier sustituye las cifras originales también en la ficha PDF.
+// Una lectura nueva del Vernier o del input manual sustituye las cifras originales también en la ficha PDF.
 function cuelloActual(m) {
   const bn = DATOS.cuello_botella || {};
-  if (state.alturaMm == null || state.alturaMm === DATOS.flujo?.altura_vernier_mm) return bn;
+  if (!esPruebaFlujoMaximo()) return bn;
+  const techoEff = m.techo != null ? m.techo : m.tope;
+  const altOrig = DATOS.flujo?.altura_vernier_mm ?? null;
+  if (state.medidoOverride == null && state.alturaMm === altOrig) return bn;
   if (!["TOPE_VERNIER_SIN_TELEMETRIA", "ZONA_FUSION_BOQUILLA"].includes(bn.tipo)) return bn;
-  if (m.tope == null) return { ...bn, titulo: "Max Flowrate", resumen: t("noCleanStep") };
-  const titulo = (bn.titulo || "").replace(/[\d.]+ mm³\/s/, `${Number(m.tope).toFixed(1)} mm³/s`);
+  if (techoEff == null) return { ...bn, titulo: "Max Flowrate", resumen: t(state.alturaMm == null ? "measureFirst" : "noCleanStep") };
+  const titulo = (bn.titulo || "").replace(/[\d.]+ mm³\/s/, `${Number(techoEff).toFixed(1)} mm³/s`);
   const resumen = (bn.resumen || "").replace(/la falla en [\d.]+ mm³\/s/i,
     m.falla == null ? "El tope medido" : `La falla en ${Number(m.falla).toFixed(1)} mm³/s`);
   return { ...bn, titulo, resumen };
+}
+
+// R04: fuente común de avisos dinámicos para UI, PDF y Comunidad (evita avisos vencidos al editar techo medido)
+function avisosEfectivos(m, mg) {
+  const base = ((DATOS.semaforo_prevuelo || {}).avisos || []).filter(a => a.codigo !== "FLUJO_MAX_EXCEDE_MEDIDO");
+  if (!esPruebaFlujoMaximo() && (mg.maxExcedeMedido || mg.maxExcedeTechoOp) && mg.gcodeMax != null) {
+    const esMed = !!mg.maxExcedeMedido;
+    const refVal = esMed ? mg.medido : mg.techoOp;
+    const refTxt = esMed
+      ? `tu techo medido (${Number(refVal).toFixed(1)} mm³/s)`
+      : `tu techo operativo (${Number(refVal).toFixed(1)} mm³/s)`;
+    const p98Det = mg.gcodeP98 != null
+      ? `Aunque el percentil P98 sea ${Number(mg.gcodeP98).toFixed(1)} mm³/s`
+      : "Hay tramos por encima del límite";
+    const detFin = esMed
+      ? ", el máximo real de extrusión excede tu referencia medida."
+      : `, el máximo real de extrusión rebasa tu techo operativo (${mg.objetivoPct} % de ${Number(mg.medido).toFixed(1)} mm³/s medido).`;
+    base.push({
+      codigo: "FLUJO_MAX_EXCEDE_MEDIDO",
+      severidad: "AMARILLO",
+      categoria: "HALLAZGO",
+      titulo: `Pico máximo (${Number(mg.gcodeMax).toFixed(1)} mm³/s) rebasa ${refTxt}`,
+      detalle: p98Det + detFin,
+      origen: "DERIVADO"
+    });
+  }
+  return base;
 }
 
 function cerrarMenus() {
@@ -1703,9 +2062,507 @@ function onMarginInput(v) {
   }
 }
 function setChartMode(cm) { state.chartMode = cm; render(); }
+function selectInspectObj(oid) { state.objIdxSel = Number(oid); render(); }
+function toggleMoreFindings() { state.mostrarTodosHallazgos = !state.mostrarTodosHallazgos; render(); }
 function setCommOutcome(code) { state.commOutcome = code; renderComunidad(); }
 function onWishInput(v) { state.commWish = String(v || "").slice(0, 200); renderComunidadJson(); }
-function onSlider(v) { state.alturaMm = parseFloat(v); state.copiedMsg = ""; render(); }
+function onSlider(v) { onHeightInput(v); }
+function onHeightInput(v) {
+  if (v === "" || v == null) { clearHeight(); return; }
+  const n = parseFloat(v);
+  if (!isFinite(n) || n < 0) return;
+  const zMax = obtenerZMax();
+  state.alturaMm = zMax > 0 && n > zMax + 0.5 ? +(zMax + 0.5).toFixed(2) : +n.toFixed(2);
+  state.objIdxSel = null;
+  if (esPruebaFlujoMaximo()) state.medidoOverride = null;
+  state.copiedMsg = "";
+  render();
+}
+function clearHeight() {
+  state.alturaMm = null;
+  state.objIdxSel = null;
+  if (esPruebaFlujoMaximo()) state.medidoOverride = null;
+  state.copiedMsg = "";
+  const inH = document.getElementById("height-num");
+  if (inH) inH.value = "";
+  render();
+}
+function onMeasuredFlowInput(v) {
+  if (v === "" || v == null) {
+    state.medidoOverride = null;
+  } else {
+    const n = parseFloat(v);
+    if (!isFinite(n) || n <= 0) return;
+    state.medidoOverride = +n.toFixed(2);
+  }
+  render();
+}
+function obtenerZMax() {
+  const ctx = DATOS.contexto || {};
+  const pr = DATOS.prueba || {};
+  const esc = pr.escalones_resumen || [];
+  const ci = DATOS.capas_inspeccion || [];
+  const zEsc = esc.length ? Math.max(...esc.map(x => Number(x.z_hasta || 0))) : 0;
+  const zCap = ci.length ? Math.max(...ci.map(x => Number(x.z || 0))) : 0;
+  return Math.max(Number(ctx.z_max_mm || 0), zEsc, zCap, 0);
+}
+function abrirDemo(demoId) {
+  const demo = (DEMOS_TALLER || {})[demoId];
+  if (!demo) return;
+  if (!state.demoId) {
+    state.datosUsuario = DATOS;
+    state.alturaUsuario = state.alturaMm;
+    state.medidoUsuario = state.medidoOverride;
+    state.fuenteUsuario = state.fuenteTxt;
+    state.goalUsuario = state.goal;
+    state.marginPctUsuario = state.marginPct;
+    state.chartModeUsuario = state.chartMode;
+    state.objIdxUsuario = state.objIdxSel;
+  }
+  DATOS = JSON.parse(JSON.stringify(demo));
+  state.demoId = demoId;
+  state.nozzleOpen = false;
+  state.copiedMsg = "";
+  state.chartMode = "auto";
+  state.goal = "speed";
+  state.marginPct = PORCENTAJE_TOPE.speed;
+  state.medidoOverride = null;
+  state.mostrarTodosHallazgos = false;
+  state.objIdxSel = demo.obj_idx_sugerido != null ? Number(demo.obj_idx_sugerido) : null;
+  state.alturaMm = demo.altura_sugerida_mm != null ? Number(demo.altura_sugerida_mm) : ((demo.flujo || {}).altura_vernier_mm ?? null);
+  state.fuenteTxt = "";
+  render();
+}
+function salirDemo() {
+  if (!state.demoId) return;
+  DATOS = state.datosUsuario || DATOS;
+  state.alturaMm = state.alturaUsuario;
+  state.medidoOverride = state.medidoUsuario;
+  state.fuenteTxt = state.fuenteUsuario || "";
+  state.goal = state.goalUsuario || "speed";
+  state.marginPct = state.marginPctUsuario || PORCENTAJE_TOPE.speed;
+  state.chartMode = state.chartModeUsuario || "auto";
+  state.objIdxSel = state.objIdxUsuario ?? null;
+  state.mostrarTodosHallazgos = false;
+  state.demoId = null;
+  state.nozzleOpen = false;
+  state.copiedMsg = "";
+  render();
+}
+function etiquetaOrigen(o) {
+  const raw = String(o || "NO_EVALUABLE").toUpperCase();
+  if (raw.includes("+")) {
+    return raw.split("+").map(part => etiquetaOrigen(part.trim())).join("+");
+  }
+  if (raw === "MEDIDO") return t("originMeasured");
+  if (raw === "DECLARADO") return t("originDeclared");
+  if (raw === "DERIVADO") return t("originDerived");
+  if (raw === "G-CODE") return t("originGcode");
+  return t("originNA");
+}
+function claseOrigen(o) {
+  const s = String(o || "NO_EVALUABLE").toUpperCase();
+  if (s === "MEDIDO") return "is-measured";
+  if (s === "DERIVADO") return "is-derived";
+  if (s === "NO_EVALUABLE") return "is-na";
+  return "";
+}
+function margenActual(m) {
+  const mo = DATOS.margen_operativo || {};
+  const gFlow = DATOS.grafica_flujo_capas || {};
+  const declarado = mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null);
+  const origenDeclarado = mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE");
+  const gcodeP98 = mo.gcode_p98_mm3s != null ? Number(mo.gcode_p98_mm3s) : (mo.gcode_pico_mm3s != null ? Number(mo.gcode_pico_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null));
+  const gcodeMax = mo.gcode_max_mm3s != null ? Number(mo.gcode_max_mm3s) : (gFlow.pico_max_mm3s != null ? Number(gFlow.pico_max_mm3s) : gcodeP98);
+  const gcodePico = gcodeP98 != null ? gcodeP98 : gcodeMax;
+  const medido = techoEfectivo(m);
+  const origenMedido = medido != null ? "MEDIDO" : "NO_EVALUABLE";
+  const objetivoPct = m.activePct;
+  const techoOp = (medido != null && medido > 0) ? +(medido * objetivoPct / 100).toFixed(2) : null;
+  const margenPct = (techoOp != null && techoOp > 0 && gcodePico != null) ? +(((techoOp - gcodePico) / techoOp) * 100).toFixed(1) : null;
+  const maxExcedeTechoOp = !!(techoOp != null && techoOp > 0 && gcodeMax != null && gcodeMax > techoOp);
+  const maxExcedeMedido = !!(medido != null && medido > 0 && gcodeMax != null && gcodeMax > medido);
+
+  // C03: calcular % tiempo >= 85 % desde el histograma de segmentos; fallback honesto por capa sólo si falta histograma
+  let pctCerca = null;
+  const refPct = declarado > 0 ? declarado : (medido > 0 ? medido : null);
+  const hist = mo.flujo_histograma_s || [];
+  let origenPct = mo.origen_pct_cerca_techo || "NO_EVALUABLE";
+  if (hist.length && refPct && refPct > 0) {
+    const umbral85 = 0.85 * refPct;
+    let dtTot = 0, dtHigh = 0;
+    hist.forEach(par => {
+      if (!Array.isArray(par) || par.length < 2) return;
+      const bVal = Number(par[0]);
+      const bDt = Number(par[1]);
+      if (isFinite(bVal) && isFinite(bDt) && bDt > 0) {
+        dtTot += bDt;
+        if (bVal >= umbral85) dtHigh += bDt;
+      }
+    });
+    if (dtTot > 0) {
+      const pctRaw = Math.min(100, (dtHigh / dtTot) * 100);
+      pctCerca = +(pctRaw > 0 && pctRaw < 1 ? pctRaw.toFixed(2) : pctRaw.toFixed(1));
+      origenPct = "SEGMENTOS_HISTOGRAMA";
+    }
+  } else if (mo.gcode_pct_tiempo_cerca_techo != null) {
+    pctCerca = Number(mo.gcode_pct_tiempo_cerca_techo);
+  } else if (refPct && (DATOS.capas_inspeccion || []).length) {
+    let dtTot = 0, dtHigh = 0;
+    DATOS.capas_inspeccion.forEach(c => {
+      const dt = Number(c.dt || 0);
+      if (dt > 0) {
+        dtTot += dt;
+        if (c.fl != null && Number(c.fl) >= 0.85 * refPct) dtHigh += dt;
+      }
+    });
+    if (dtTot > 0) {
+      pctCerca = +Math.min(100, (dtHigh / dtTot) * 100).toFixed(1);
+      origenPct = "APROXIMACION_CAPA";
+    }
+  }
+  return {
+    declarado, origenDeclarado, gcodePico, gcodeP98, gcodeMax, pctCerca, origenPct,
+    medido, origenMedido, objetivoPct, techoOp, margenPct,
+    maxExcedeTechoOp, maxExcedeMedido,
+    origenMargen: medido != null ? "DERIVADO" : "NO_EVALUABLE"
+  };
+}
+function inspeccionarAlturaLocal(alt, mg, objIdxOpt) {
+  if (alt == null || !isFinite(alt) || alt < 0) return { disponible: false, cambios: [] };
+  const capasRaw = DATOS.capas_inspeccion || [];
+  if (!capasRaw.length) {
+    const srv = DATOS.inspeccion_altura || {};
+    if (srv.disponible && Math.abs(Number(srv.altura_mm) - alt) < 0.05) return srv;
+    return { disponible: false, cambios: [] };
+  }
+  // M01: sin Z válidas o altura fuera de rango -> NO_EVALUABLE / FUERA_DE_RANGO
+  const conZGlobal = capasRaw.filter(x => x.z != null && isFinite(Number(x.z)) && Number(x.z) > 0);
+  if (!conZGlobal.length) {
+    return { disponible: false, estado: "NO_EVALUABLE", cambios: [] };
+  }
+  const zMaxGlobal = Math.max(...conZGlobal.map(x => Number(x.z)));
+  if (alt > zMaxGlobal + 0.5) {
+    return {
+      disponible: false, estado: "FUERA_DE_RANGO", z_max_mm: zMaxGlobal,
+      resumen: t("hrOutOfRange").replace("{z}", zMaxGlobal.toFixed(2)), cambios: []
+    };
+  }
+
+  // A01: agrupar por objeto anónimo (`oi`) para no mezclar piezas en `by object`
+  const gruposObj = {};
+  capasRaw.slice().sort((a, b) => Number(a.c) - Number(b.c)).forEach(x => {
+    const oid = Number(x.oi || 1);
+    if (!gruposObj[oid]) gruposObj[oid] = [];
+    gruposObj[oid].push(x);
+  });
+  const oids = Object.keys(gruposObj).map(Number).sort((a, b) => a - b);
+  const coincidencias = [];
+  oids.forEach(oid => {
+    const listZ = gruposObj[oid].filter(x => x.z != null && Number(x.z) > 0);
+    if (!listZ.length) return;
+    const zVals = listZ.map(x => Number(x.z));
+    const zMinO = Math.min(...zVals), zMaxO = Math.max(...zVals);
+    if (alt >= zMinO - 0.5 && alt <= zMaxO + 0.5) {
+      let bestO = listZ[0], bd = Infinity;
+      listZ.forEach(x => {
+        const d = Math.abs(Number(x.z) - alt);
+        if (d < bd || (d === bd && Number(x.c) < Number(bestO.c))) { bd = d; bestO = x; }
+      });
+      coincidencias.push({ obj_idx: oid, capa: Number(bestO.c), z_mm: Number(bestO.z), z_min_mm: zMinO, z_max_mm: zMaxO });
+    }
+  });
+  const reqObj = objIdxOpt != null ? Number(objIdxOpt) : (state.objIdxSel != null ? Number(state.objIdxSel) : null);
+  const mediana = arr => {
+    if (!arr.length) return null;
+    const s = arr.slice().sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  const en = state.lang === "en";
+  const EPS = 1e-9;
+
+  function evaluarObj(objSel) {
+    const capas = gruposObj[objSel].slice().sort((a, b) => Number(a.c) - Number(b.c));
+    const mapaZ = {};
+    capas.forEach(x => { if (x.z != null) mapaZ[Number(x.c)] = Number(x.z); });
+    const conZ = capas.filter(x => Number(x.z || 0) > 0);
+    const cand = conZ.length ? conZ : capas;
+    let obj = cand[0], bestD = Infinity;
+    cand.forEach(x => {
+      const d = Math.abs(Number(x.z || 0) - alt);
+      if (d < bestD || (d === bestD && Number(x.c) < Number(obj.c))) { bestD = d; obj = x; }
+    });
+    const cObj = Number(obj.c);
+    const zObj = Number(obj.z || 0);
+    const cMinObj = Number(capas[0].c);
+    const cMaxObj = Number(capas[capas.length - 1].c);
+    const cIni = Math.max(cMinObj, cObj - 5);
+    const cFin = Math.min(cMaxObj, cObj + 2);
+    const bIni = Math.max(cMinObj, cIni - 6);
+    const bFin = cIni - 1;
+    const base = capas.filter(x => Number(x.c) >= bIni && Number(x.c) <= bFin);
+    const win = capas.filter(x => Number(x.c) >= cIni && Number(x.c) <= cFin);
+    const cambios = [];
+
+    // 1. FLUJO_SALTO (M05: tolerancia numérica explícita)
+    const baseFl = mediana(base.map(x => x.fl).filter(v => v != null && Number(v) > 0).map(Number));
+    let picoV = null, picoC = null;
+    win.forEach(x => {
+      if (x.fl != null && (picoV == null || Number(x.fl) > picoV)) { picoV = Number(x.fl); picoC = Number(x.c); }
+    });
+    const techoMed = mg && mg.medido != null ? Number(mg.medido) : null;
+    const limPerf = mg && mg.declarado != null ? Number(mg.declarado) : null;
+    if (picoV != null && picoC != null) {
+      const dFl = baseFl != null && baseFl > 0 ? picoV - baseFl : 0;
+      const pFl = baseFl != null && baseFl > 0 ? (dFl / baseFl) * 100 : 0;
+      const salto = baseFl != null && baseFl > 0 && (dFl + EPS) >= 2.0 && (pFl + EPS) >= 20.0;
+      const rebasa = techoMed != null && techoMed > 0 && picoV > techoMed;
+      if (salto || rebasa) {
+        const det = [];
+        if (salto) det.push(en
+          ? `Rises from ${baseFl.toFixed(1)} to ${picoV.toFixed(1)} mm³/s (+${dFl.toFixed(1)} mm³/s, +${Math.round(pFl)}%) vs. layers ${bIni}–${bFin}.`
+          : `Sube de ${baseFl.toFixed(1)} a ${picoV.toFixed(1)} mm³/s (+${dFl.toFixed(1)} mm³/s, +${Math.round(pFl)} %) respecto a capas ${bIni}–${bFin}.`);
+        if (rebasa) det.push(en
+          ? `Exceeds your measured ceiling (${techoMed.toFixed(1)} mm³/s).`
+          : `Rebasa tu techo medido (${techoMed.toFixed(1)} mm³/s).`);
+        if (limPerf != null && limPerf > 0 && picoV > limPerf * 1.15) det.push(en
+          ? `Also above profile limit (${limPerf.toFixed(1)} mm³/s).`
+          : `También supera el límite del perfil (${limPerf.toFixed(1)} mm³/s).`);
+        cambios.push({
+          tipo: "FLUJO_SALTO", capa: picoC, z_mm: mapaZ[picoC] ?? null,
+          titulo: rebasa && !salto
+            ? (en ? `Flow exceeds measured ceiling (${picoV.toFixed(1)} mm³/s)` : `Flujo rebasa techo medido (${picoV.toFixed(1)} mm³/s)`)
+            : (en ? `Flow jump to ${picoV.toFixed(1)} mm³/s` : `Salto de flujo a ${picoV.toFixed(1)} mm³/s`),
+          detalle: det.join(" "),
+          origen: rebasa ? "DERIVADO" : "G-CODE"
+        });
+      }
+    }
+
+    // 2. TEMP_CAMBIO
+    let prevTb = base.length && base[base.length - 1].tb != null ? Number(base[base.length - 1].tb) : null;
+    let prevTc = base.length && base[base.length - 1].tc != null ? Number(base[base.length - 1].tc) : null;
+    let tbHit = false, tcHit = false;
+    win.forEach(x => {
+      const num = Number(x.c);
+      if (x.tb != null) {
+        const tb = Number(x.tb);
+        if (prevTb != null && !tbHit && Math.abs(tb - prevTb) >= 3.0) {
+          const dtb = tb - prevTb;
+          cambios.push({
+            tipo: "TEMP_CAMBIO", capa: num, z_mm: mapaZ[num] ?? null,
+            titulo: en ? `Nozzle target change (${Math.round(prevTb)} → ${Math.round(tb)} °C)` : `Cambio de temperatura de boquilla (${Math.round(prevTb)} → ${Math.round(tb)} °C)`,
+            detalle: en ? `G-code commands Δ ${dtb > 0 ? "+" : ""}${Math.round(dtb)} °C on layer ${num}.` : `El G-code pide Δ ${dtb > 0 ? "+" : ""}${Math.round(dtb)} °C en capa ${num}.`,
+            origen: "G-CODE"
+          });
+          tbHit = true;
+        }
+        prevTb = tb;
+      }
+      if (x.tc != null) {
+        const tc = Number(x.tc);
+        if (prevTc != null && !tcHit && Math.abs(tc - prevTc) >= 5.0) {
+          const dtc = tc - prevTc;
+          cambios.push({
+            tipo: "TEMP_CAMBIO", capa: num, z_mm: mapaZ[num] ?? null,
+            titulo: en ? `Bed target change (${Math.round(prevTc)} → ${Math.round(tc)} °C)` : `Cambio de temperatura de cama (${Math.round(prevTc)} → ${Math.round(tc)} °C)`,
+            detalle: en ? `G-code commands Δ ${dtc > 0 ? "+" : ""}${Math.round(dtc)} °C on layer ${num}.` : `El G-code pide Δ ${dtc > 0 ? "+" : ""}${Math.round(dtc)} °C en capa ${num}.`,
+            origen: "G-CODE"
+          });
+          tcHit = true;
+        }
+        prevTc = tc;
+      }
+    });
+
+    // 3. VENTILADOR_CAMBIO
+    let prevFn = base.length && base[base.length - 1].fn != null ? Number(base[base.length - 1].fn) : null;
+    let fnHit = false;
+    win.forEach(x => {
+      const num = Number(x.c);
+      const fn = x.fn != null ? Number(x.fn) : null;
+      const fx = x.fx != null ? Number(x.fx) : fn;
+      if (prevFn != null && !fnHit) {
+        const candVal = (fx != null && Math.abs(fx - prevFn) >= 15.0) ? fx : ((fn != null && Math.abs(fn - prevFn) >= 15.0) ? fn : null);
+        if (candVal != null) {
+          const df = candVal - prevFn;
+          cambios.push({
+            tipo: "VENTILADOR_CAMBIO", capa: num, z_mm: mapaZ[num] ?? null,
+            titulo: en ? `Part fan change (${Math.round(prevFn)} → ${Math.round(candVal)}%)` : `Cambio de ventilador de capa (${Math.round(prevFn)} → ${Math.round(candVal)} %)`,
+            detalle: en ? `Delta of ${df > 0 ? "+" : ""}${Math.round(df)}% inside this G-code (M106/M107).` : `Delta de ${df > 0 ? "+" : ""}${Math.round(df)} % dentro del propio G-code (M106/M107).`,
+            origen: "G-CODE"
+          });
+          fnHit = true;
+        }
+      } else if (!fnHit && fn != null && fx != null && Math.abs(fx - fn) >= 15.0) {
+        cambios.push({
+          tipo: "VENTILADOR_CAMBIO", capa: num, z_mm: mapaZ[num] ?? null,
+          titulo: en ? `Part fan burst on layer ${num} (${Math.round(fn)}–${Math.round(fx)}%)` : `Ráfaga de ventilador en capa ${num} (${Math.round(fn)}–${Math.round(fx)} %)`,
+          detalle: en ? "Intra-layer delta inside this G-code (M106/M107)." : "Delta dentro de la misma capa en el propio G-code (M106/M107).",
+          origen: "G-CODE"
+        });
+        fnHit = true;
+      }
+      if (fn != null) prevFn = fn;
+    });
+
+    // 4. VELOCIDAD_O_TIPO
+    const baseVel = mediana(base.map(x => x.vl).filter(v => v != null && Number(v) > 0).map(Number));
+    let vPico = null, vCapa = null;
+    win.forEach(x => {
+      if (x.vl != null && (vPico == null || Number(x.vl) > vPico)) { vPico = Number(x.vl); vCapa = Number(x.c); }
+    });
+    const critMap = { "bridge": "Bridge", "overhang wall": "Overhang wall", "top surface": "Top surface", "solid infill": "Solid infill" };
+    const baseTipos = new Set();
+    base.forEach(x => (x.ty || []).forEach(tp => {
+      const k = String(tp).trim().toLowerCase();
+      if (critMap[k]) baseTipos.add(k);
+    }));
+    const nuevosTipos = [];
+    let cTipo = null;
+    const vistos = new Set();
+    win.forEach(x => (x.ty || []).forEach(tp => {
+      const k = String(tp).trim().toLowerCase();
+      if (critMap[k] && !baseTipos.has(k) && !vistos.has(k)) {
+        vistos.add(k);
+        nuevosTipos.push(critMap[k]);
+        if (cTipo == null) cTipo = Number(x.c);
+      }
+    }));
+    const saltoVel = baseVel != null && baseVel > 0 && vPico != null && ((vPico - baseVel) / baseVel) * 100 >= 25.0;
+    if (saltoVel || nuevosTipos.length) {
+      const parts = [];
+      if (saltoVel) parts.push(en
+        ? `Max extrusion speed jumps from ${Math.round(baseVel)} to ${Math.round(vPico)} mm/s (+${Math.round(((vPico - baseVel) / baseVel) * 100)}%).`
+        : `Velocidad máx. sube de ${Math.round(baseVel)} a ${Math.round(vPico)} mm/s (+${Math.round(((vPico - baseVel) / baseVel) * 100)} %).`);
+      if (nuevosTipos.length) parts.push(en
+        ? `New critical line types: ${nuevosTipos.join(", ")}.`
+        : `Nuevos tramos críticos: ${nuevosTipos.join(", ")}.`);
+      const cVt = saltoVel ? vCapa : (cTipo ?? cObj);
+      cambios.push({
+        tipo: "VELOCIDAD_O_TIPO", capa: cVt, z_mm: mapaZ[cVt] ?? null,
+        titulo: (saltoVel && nuevosTipos.length)
+          ? (en ? "Speed jump & critical features" : "Salto de velocidad y tramos críticos")
+          : (saltoVel ? (en ? `Speed jump (${Math.round(vPico)} mm/s)` : `Salto de velocidad (${Math.round(vPico)} mm/s)`) : (en ? `New feature: ${nuevosTipos[0]}` : `Nuevo tramo: ${nuevosTipos[0]}`)),
+        detalle: parts.join(" "),
+        origen: "G-CODE"
+      });
+    }
+
+    // 5. CAMBIO_FILAMENTO
+    const cfCapas = win.filter(x => !!x.cf).map(x => Number(x.c));
+    if (cfCapas.length) {
+      cambios.push({
+        tipo: "CAMBIO_FILAMENTO", capa: cfCapas[0], z_mm: mapaZ[cfCapas[0]] ?? null,
+        titulo: en ? "Filament change in window" : "Cambio de filamento en la ventana",
+        detalle: cfCapas.length === 1
+          ? (en ? `Filament change occurs on layer ${cfCapas[0]}.` : `Ocurre un cambio de filamento en capa ${cfCapas[0]}.`)
+          : (en ? `${cfCapas.length} filament changes on layers ${cfCapas.join(", ")}.` : `Ocurren ${cfCapas.length} cambios de filamento en capas ${cfCapas.join(", ")}.`),
+        origen: "G-CODE"
+      });
+    }
+
+    // 6. TRASLADO_BAJO (A09: lenguaje honesto)
+    const trCapas = win.filter(x => x.tr != null);
+    if (trCapas.length) {
+      const peor = trCapas.reduce((a, b) => Number(b.tr) < Number(a.tr) ? b : a, trCapas[0]);
+      const h = Number(peor.tr);
+      cambios.push({
+        tipo: "TRASLADO_BAJO", capa: Number(peor.c), z_mm: mapaZ[Number(peor.c)] ?? null,
+        titulo: h < 0
+          ? (en ? `Possible by-object interference (${h.toFixed(2)} mm)` : `Posible interferencia entre objetos (${h.toFixed(2)} mm)`)
+          : (en ? `Low by-object clearance (${h.toFixed(2)} mm)` : `Holgura baja entre objetos (${h.toFixed(2)} mm)`),
+        detalle: en ? `Possible interference detected on layer ${peor.c}.` : `Posible interferencia detectada en capa ${peor.c}.`,
+        origen: "G-CODE"
+      });
+    }
+
+    // 7. TELEMETRIA_VENTANA (C04: usa caida_max_c emparejada `dc`, `cn`/`cx` reales y capa exacta)
+    const telWin = win.filter(x => x.to != null || x.tn != null || x.cam != null || x.cn != null || x.cx != null || x.dc != null || x.pa);
+    if (telWin.length) {
+      const mins = telWin.map(x => x.tn != null ? Number(x.tn) : (x.to != null ? Number(x.to) : null)).filter(v => v != null);
+      const maxs = telWin.map(x => x.tx != null ? Number(x.tx) : (x.to != null ? Number(x.to) : null)).filter(v => v != null);
+      const camsMin = telWin.map(x => x.cn != null ? Number(x.cn) : (x.cam != null ? Number(x.cam) : null)).filter(v => v != null);
+      const camsMax = telWin.map(x => x.cx != null ? Number(x.cx) : (x.cam != null ? Number(x.cam) : null)).filter(v => v != null);
+      const pausa = telWin.some(x => !!x.pa);
+      let maxDrop = 0;
+      let cTel = Number(telWin[0].c);
+      telWin.forEach(x => {
+        if (x.dc != null && isFinite(Number(x.dc))) {
+          const d = Number(x.dc);
+          if (d < maxDrop) { maxDrop = d; cTel = Number(x.c); }
+        }
+      });
+      const parts = [];
+      if (mins.length && maxs.length) parts.push(en
+        ? `Nozzle ${Math.min(...mins).toFixed(1)}–${Math.max(...maxs).toFixed(1)} °C.`
+        : `Boquilla real ${Math.min(...mins).toFixed(1)}–${Math.max(...maxs).toFixed(1)} °C.`);
+      if (maxDrop < -0.5) parts.push(en
+        ? `Max drop vs. target: ${maxDrop.toFixed(1)} °C.`
+        : `Mayor caída vs. objetivo: ${maxDrop.toFixed(1)} °C.`);
+      if (camsMin.length && camsMax.length) {
+        const cMinV = Math.min(...camsMin);
+        const cMaxV = Math.max(...camsMax);
+        parts.push(en
+          ? `Chamber ${cMinV.toFixed(1)}${Math.abs(cMaxV - cMinV) >= 0.5 ? "–" + cMaxV.toFixed(1) : ""} °C.`
+          : `Cámara ${cMinV.toFixed(1)}${Math.abs(cMaxV - cMinV) >= 0.5 ? "–" + cMaxV.toFixed(1) : ""} °C.`);
+      }
+      if (pausa) parts.push(en ? "Pause recorded in window." : "Se registró pausa en esta ventana.");
+      if (parts.length) {
+        const alinMet = DATOS.alineacion_telemetria;
+        const alinTxt = alinMet === "MIXTA"
+          ? (en ? "(Aligned by G-code position & CSV layer.)" : "(Alineado por posición G-code y capa CSV.)")
+          : (alinMet === "POSICION_GCODE"
+              ? (en ? "(Aligned by G-code position.)" : "(Alineado por posición G-code.)")
+              : (en ? "(Aligned by CSV layer.)" : "(Alineado por capa CSV.)"));
+        parts.push(alinTxt);
+        cambios.push({
+          tipo: "TELEMETRIA_VENTANA", capa: cTel, z_mm: mapaZ[cTel] ?? null,
+          titulo: en ? (`Measured telemetry in window${pausa ? " (paused)" : ""}`) : (`Telemetría real en la ventana${pausa ? " (con pausa)" : ""}`),
+          detalle: parts.join(" "),
+          origen: "MEDIDO"
+        });
+      }
+    }
+
+    const ordenCambios = { TRASLADO_BAJO: 0, FLUJO_SALTO: 1, TELEMETRIA_VENTANA: 2, CAMBIO_FILAMENTO: 3, TEMP_CAMBIO: 4, VENTILADOR_CAMBIO: 5, VELOCIDAD_O_TIPO: 6 };
+    cambios.sort((a, b) => (ordenCambios[a.tipo] ?? 20) - (ordenCambios[b.tipo] ?? 20));
+
+    const resumen = cambios.length === 0
+      ? t("hrEmpty")
+      : (cambios.length === 1 ? t("hrOneChange") : t("hrManyChanges"))
+          .replace("{n}", String(cambios.length))
+          .replace("{z}", alt.toFixed(1))
+          .replace("{a}", String(cIni))
+          .replace("{b}", String(cFin));
+
+    return {
+      disponible: true, altura_mm: +alt.toFixed(2), obj_idx: objSel, coincidencias_objetos: coincidencias,
+      capa_objetivo: cObj, z_objetivo_mm: zObj,
+      ventana: { capa_desde: cIni, capa_hasta: cFin },
+      cambios, sin_cambios_gcode: cambios.length === 0, resumen
+    };
+  }
+
+  if (reqObj != null && gruposObj[reqObj]) {
+    return evaluarObj(reqObj);
+  }
+  if (coincidencias.length > 1) {
+    // Paridad exacta con Python: si varias piezas comparten Z sin obj_idx explícito, priorizar la pieza con cambios observables
+    const evals = coincidencias.map(o => evaluarObj(o.obj_idx));
+    evals.sort((a, b) => {
+      const trA = a.cambios.some(ch => ch.tipo === "TRASLADO_BAJO") ? 1 : 0;
+      const trB = b.cambios.some(ch => ch.tipo === "TRASLADO_BAJO") ? 1 : 0;
+      if (trB !== trA) return trB - trA;
+      if (b.cambios.length !== a.cambios.length) return b.cambios.length - a.cambios.length;
+      return a.obj_idx - b.obj_idx;
+    });
+    return evals[0];
+  }
+  const objSel = coincidencias.length ? coincidencias[0].obj_idx : oids[0];
+  return evaluarObj(objSel);
+}
 
 function limpiarNombreArchivo(nom) {
   const s = String(nom || "");
@@ -1730,11 +2587,25 @@ function setStatusTxt(txt) {
 
 function aplicarNuevosDatos(nuevo, fuente, ver) {
   if (!nuevo || typeof nuevo !== "object") return;
+  const shaPrev = (DATOS.contexto || {}).sha256_16;
+  const shaNew = (nuevo.contexto || {}).sha256_16;
+  const mismoGcode = !!(shaPrev && shaNew && shaPrev === shaNew);
   DATOS = nuevo;
+  state.demoId = nuevo.es_demo ? (nuevo.demo_id || "demo") : null;
+  state.datosUsuario = null;
+  if (!mismoGcode) {
+    state.medidoOverride = null;
+    state.alturaMm = (DATOS.flujo || {}).altura_vernier_mm ?? ((DATOS.inspeccion_altura || {}).disponible ? DATOS.inspeccion_altura.altura_mm : null);
+    state.objIdxSel = (DATOS.inspeccion_altura && DATOS.inspeccion_altura.disponible && DATOS.inspeccion_altura.obj_idx != null)
+      ? Number(DATOS.inspeccion_altura.obj_idx)
+      : (DATOS.obj_idx_sugerido != null ? Number(DATOS.obj_idx_sugerido) : null);
+  } else if (state.alturaMm == null) {
+    state.alturaMm = (DATOS.flujo || {}).altura_vernier_mm ?? ((DATOS.inspeccion_altura || {}).disponible ? DATOS.inspeccion_altura.altura_mm : null);
+  }
   state.nozzleOpen = false;
   state.copiedMsg = "";
+  state.mostrarTodosHallazgos = false;
   if (ver != null) state.orcaVersion = ver;
-  state.alturaMm = (DATOS.flujo || {}).altura_vernier_mm ?? null;
   if (fuente) setStatusTxt(fuente);
   render();
 }
@@ -1827,13 +2698,28 @@ function mostrarFeedbackCopia(msg) {
 }
 function copyOrca() {
   const m = metricasActuales();
-  const a = DATOS.ajustes_orca || {};
-  const lines = [];
   const valFlujo = valorFlujoCopiar(m);
-  if (valFlujo != null) lines.push(`filament_max_volumetric_speed = ${valFlujo}`);
-  if (a.nozzle_temperature != null) lines.push(`nozzle_temperature = ${a.nozzle_temperature}`);
-  if (a.nozzle_temperature_initial_layer_recomendada != null) lines.push(`nozzle_temperature_initial_layer = ${a.nozzle_temperature_initial_layer_recomendada}`);
-  copiarTextoConCallback(lines.join("\n"), () => mostrarFeedbackCopia(t("copied")), () => mostrarFeedbackCopia(t("copyErr")));
+  if (valFlujo == null) return;
+  // A05: copiar únicamente el ajuste prometido por la etiqueta del botón
+  const txt = `filament_max_volumetric_speed = ${valFlujo}`;
+  copiarTextoConCallback(txt, () => mostrarFeedbackCopia(t("copied")), () => mostrarFeedbackCopia(t("copyErr")));
+}
+
+function sanitizarTextoComunidad(txt) {
+  if (!txt) return null;
+  const s = String(txt)
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[ip-oculta]")
+    .replace(/(?:^|[\s([{"'])(?:(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f:]{0,20}|::[0-9a-f:]{1,39})(?=$|[\s)\]}"',;])/gi,
+      m => m.replace(/[0-9a-f:]+$/i, "[ip-oculta]"))
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[correo-oculto]")
+    .replace(/\\\\[^\s,;]+(?:\\[^\s,;]+)*/g, "[ruta-oculta]")
+    .replace(/[A-Za-z]:\\(?:[^\r\n,;*?"<>|]*\\)+[^\s,;\\*?"<>|]+/g, "[ruta-oculta]")
+    .replace(/[A-Za-z]:\\[^\s,;]+/g, "[ruta-oculta]")
+    .replace(/\/(?:Users|home|root)(?:\/[^\s,;]+)+/g, "[ruta-oculta]")
+    .replace(/\b(?:S\/N|SN|SERIAL(?:\s+NUMBER)?|N[UÚ]MERO\s+DE\s+SERIE)\b\s*[:#\-]?\s*[A-Z0-9][A-Z0-9\-]{3,}\b/gi, "[serie-oculta]")
+    .replace(/\bSN\d{4,}\b/gi, "[serie-oculta]")
+    .trim();
+  return s || null;
 }
 
 /* ================= COMUNIDAD OFFLINE (LOW RISK) ================= */
@@ -1842,13 +2728,17 @@ function construirAporteAnonimo() {
   const fl = DATOS.flujo || {};
   const aj = DATOS.ajustes_orca || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
+  const pr = DATOS.prueba || {};
   const m = metricasActuales();
-  const avisos = ((DATOS.semaforo_prevuelo || {}).avisos || []).map(a => a.codigo);
+  const mg = margenActual(m);
+  const avisos = avisosEfectivos(m, mg).map(a => a.codigo);
   return {
     schema: "replix-check-community-v1",
-    version: DATOS.version || "0.2.0",
+    version: DATOS.version || "0.3.0",
     slicer: (ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer",
-    printer_model: ctx.impresora || null,
+    calibration_type: pr.reconocida ? (pr.tipo || null) : null,
+    calibration_unit: m.unidad || null,
+    printer_model: sanitizarTextoComunidad(ctx.impresora),
     nozzle_mm: ctx.boquilla_diametro_mm ?? null,
     nozzle_material: ctx.boquilla_material || null,
     polymer_family: ctx.familia_material || null,
@@ -1864,11 +2754,11 @@ function construirAporteAnonimo() {
     profile_flow_limit_mm3s: fl.perfil_actual_mm3s ?? null,
     slice_flow_p98_mm3s: fl.flujo_pico_p98_gcode_mm3s ?? null,
     slice_flow_max_mm3s: gFlow.pico_max_mm3s ?? null,
-    measured_safe_ceiling_mm3s: m.tope ?? null,
+    measured_safe_ceiling_mm3s: m.techo ?? null,
     params_read_count: ctx.total_parametros_gcode ?? null,
     warnings: avisos,
     outcome: state.commOutcome,
-    feature_request: state.commWish.trim() || null
+    feature_request: sanitizarTextoComunidad(state.commWish)
   };
 }
 function renderComunidadJson() {
@@ -1961,7 +2851,7 @@ function renderMenus() {
 }
 
 /* ================= GRÁFICAS SVG ULTRA-NÍTIDAS ================= */
-function renderPlotFlow(gFlow) {
+function renderPlotFlow(gFlow, insp) {
   const pts = gFlow.puntos || [];
   if (!pts.length) return "";
   const lim = gFlow.limite_perfil_mm3s != null ? Number(gFlow.limite_perfil_mm3s) : 0;
@@ -1992,7 +2882,9 @@ function renderPlotFlow(gFlow) {
 
   const yLimPx = lim > 0 ? yPx(lim) : -20;
   const yLimPct = lim > 0 ? yPct(lim) : -10;
-  const tieneExceso = lim > 0 && peakVal > lim * 1.15;
+  const tieneExceso = gFlow.flujo_exceso_perfil_detectado != null
+    ? !!gFlow.flujo_exceso_perfil_detectado
+    : (lim > 0 && peakVal > lim * 1.15);
 
   // Banda coral en rango de capas excedidas
   let bandSvg = "";
@@ -2036,18 +2928,39 @@ function renderPlotFlow(gFlow) {
   });
 
   const limSvg = lim > 0 ? `<line x1="0" x2="${W}" y1="${yLimPx.toFixed(1)}" y2="${yLimPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.6" stroke-dasharray="6 5"/>` : "";
-  const limLblHtml = lim > 0
-    ? `<span class="pl-lbl pl-safe pl-limit" style="bottom:calc(${(100 - yLimPct).toFixed(2)}% + 7px)">${escHtml(t("limitLabel"))} · ${lim.toFixed(1)} mm³/s</span>`
-    : "";
-
   const dotCol = tieneExceso ? "var(--excess)" : "var(--flow)";
-  const pkX = xPct(peakC).toFixed(2);
-  const pkTop = yPct(peakVal).toFixed(2);
-  const pkBot = (100 - yPct(peakVal)).toFixed(2);
+  const pkXNum = xPct(peakC);
+  const pkX = pkXNum.toFixed(2);
+  const pkYNum = yPct(peakVal);
+  const pkTop = pkYNum.toFixed(2);
+  const pkBot = (100 - pkYNum).toFixed(2);
+  const limLeft = pkXNum > 62;
+  const limCercaY = lim > 0 && Math.abs(pkYNum - yLimPct) < 14;
+  const limPosStyle = lim > 0
+    ? (limCercaY
+        ? `top:calc(${yLimPct.toFixed(2)}% + 8px);${limLeft ? "left:0;right:auto;" : "right:0;left:auto;"}`
+        : `bottom:calc(${(100 - yLimPct).toFixed(2)}% + 7px);${limLeft ? "left:0;right:auto;" : "right:0;left:auto;"}`)
+    : "";
+  const limLblHtml = lim > 0
+    ? `<span class="pl-lbl pl-safe pl-limit" style="${limPosStyle}">${escHtml(t("limitLabel"))} · ${lim.toFixed(1)} mm³/s</span>`
+    : "";
   const peakHtml = `
     <i class="pl-dot" style="left:${pkX}%;top:${pkTop}%;background:${dotCol};"></i>
-    <span class="pl-lbl pl-peak" style="left:${pkX}%;bottom:calc(${pkBot}% + 10px);color:${tieneExceso ? "var(--hot)" : "var(--brand-blue)"};">${peakVal.toFixed(1)}</span>
+    <span class="pl-lbl pl-peak" style="left:clamp(28px, ${pkX}%, calc(100% - 28px));bottom:calc(${pkBot}% + 10px);color:${tieneExceso ? "var(--hot)" : "var(--brand-blue)"};">${peakVal.toFixed(1)}</span>
   `;
+
+  let inspSvg = "";
+  let inspLblHtml = "";
+  if (insp && insp.disponible && insp.capa_objetivo != null) {
+    const cObj = Math.max(cMin, Math.min(cMax, Number(insp.capa_objetivo)));
+    const ix1 = xPx(Math.max(cMin, Number(insp.ventana.capa_desde)));
+    const ix2 = Math.max(ix1 + 4, xPx(Math.min(cMax, Number(insp.ventana.capa_hasta))));
+    const cx = xPx(cObj);
+    const cxPct = xPct(cObj);
+    inspSvg = `<rect x="${ix1.toFixed(1)}" y="0" width="${(ix2 - ix1).toFixed(1)}" height="${H}" fill="var(--excess)" fill-opacity=".08"/>` +
+      `<line x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="-4" y2="${H}" stroke="var(--excess)" stroke-width="2" stroke-dasharray="4 3"/>`;
+    inspLblHtml = `<span class="pl-lbl pl-height-lbl mono" style="left:clamp(68px, ${cxPct.toFixed(2)}%, calc(100% - 68px));">Z = ${Number(insp.altura_mm).toFixed(1)} mm · C${insp.capa_objetivo}</span>`;
+  }
 
   return `
     <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Flujo volumétrico por capa">
@@ -2080,10 +2993,12 @@ function renderPlotFlow(gFlow) {
         : `<use href="#p-area" fill="url(#g-base)"/>
            <use href="#p-trace" stroke="var(--flow)" stroke-width="2.6"/>`
       }
+      ${inspSvg}
     </svg>
     <span class="pl-lbl pl-unit">mm³/s</span>
     ${yHtml}
     ${limLblHtml}
+    ${inspLblHtml}
     ${peakHtml}
     <span class="pl-lbl pl-layer">${escHtml(t("layerAxis"))}</span>
     ${xHtmlArr.join("")}
@@ -2091,13 +3006,16 @@ function renderPlotFlow(gFlow) {
   `;
 }
 
-function renderPlotThermal(gTerm) {
+function renderPlotThermal(gTerm, insp) {
   const pts = gTerm.puntos || [];
-  const temps = pts.map(p => Number(p.boq_real_c)).filter(v => !isNaN(v));
-  const obj = Number(gTerm.objetivo_c || temps[0] || 200);
-  // Margen mínimo ±3 °C alrededor del objetivo para que variaciones sanas de ±0.5 °C no parezcan fallas en sierra
-  const minT = Math.floor(Math.min(...temps, obj - 3.0) - 1);
-  const maxT = Math.ceil(Math.max(...temps, obj + 3.0) + 1);
+  const temps = pts.map(p => Number(p.boq_real_c)).filter(v => isFinite(v));
+  const tieneObj = gTerm.objetivo_c != null && isFinite(Number(gTerm.objetivo_c));
+  const obj = tieneObj ? Number(gTerm.objetivo_c) : null;
+  // M15: si falta objetivo térmico, no inventar 200 °C; escalar con lecturas reales
+  const baseMin = obj != null ? Math.min(...temps, obj - 3.0) : Math.min(...temps);
+  const baseMax = obj != null ? Math.max(...temps, obj + 3.0) : Math.max(...temps);
+  const minT = Math.floor(baseMin - 1);
+  const maxT = Math.ceil(baseMax + 1);
   const spanT = Math.max(6, maxT - minT);
 
   const W = 780, H = 200;
@@ -2107,25 +3025,51 @@ function renderPlotThermal(gTerm) {
 
   const traceD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xPx(i).toFixed(1)} ${yPx(Number(p.boq_real_c)).toFixed(1)}`).join(" ");
   const isErr = ((DATOS.componentes || {}).calentador || {}).estado === "ERROR";
-  const yObjPx = yPx(obj);
-  const yObjPct = yPct(obj);
+  const yObjPx = obj != null ? yPx(obj) : 0;
+  const yObjPct = obj != null ? yPct(obj) : 0;
 
   const midT = Math.round((minT + maxT) / 2);
-  const yTicks = Array.from(new Set([minT, midT, Math.round(obj), maxT])).sort((a, b) => a - b);
+  const tickSet = obj != null ? [minT, midT, Math.round(obj), maxT] : [minT, midT, maxT];
+  const yTicks = Array.from(new Set(tickSet)).sort((a, b) => a - b);
   const gridD = yTicks.map(v => `M0 ${yPx(v).toFixed(1)}H${W}`).join(" ");
   const yHtml = yTicks.map(v =>
-    `<span class="pl-lbl pl-y${v === Math.round(obj) ? " pl-safe" : ""}" style="top:${yPct(v).toFixed(2)}%">${v}°</span>`
+    `<span class="pl-lbl pl-y${obj != null && v === Math.round(obj) ? " pl-safe" : ""}" style="top:${yPct(v).toFixed(2)}%">${v}°</span>`
   ).join("");
+  const objLineSvg = obj != null
+    ? `<line x1="0" x2="${W}" y1="${yObjPx.toFixed(1)}" y2="${yObjPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.5" stroke-dasharray="6 5"/>`
+    : "";
+  const objLblHtml = obj != null
+    ? `<span class="pl-lbl pl-safe pl-limit" style="bottom:calc(${(100 - yObjPct).toFixed(2)}% + 7px)">${escHtml(t("targetLbl"))} · ${obj.toFixed(0)} °C</span>`
+    : "";
+
+  let inspSvg = "";
+  let inspLblHtml = "";
+  if (insp && insp.disponible && insp.capa_objetivo != null && pts.length >= 2) {
+    const cMin = Number(pts[0].capa), cMax = Number(pts[pts.length - 1].capa);
+    if (Number(insp.capa_objetivo) >= cMin && Number(insp.capa_objetivo) <= cMax) {
+      let bestI = 0, bestD = Infinity;
+      pts.forEach((p, i) => {
+        const d = Math.abs(Number(p.capa) - Number(insp.capa_objetivo));
+        if (d < bestD) { bestD = d; bestI = i; }
+      });
+      const cx = xPx(bestI);
+      const cxPct = (bestI / Math.max(1, pts.length - 1)) * 100;
+      inspSvg = `<line x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="-4" y2="${H}" stroke="var(--excess)" stroke-width="2" stroke-dasharray="4 3"/>`;
+      inspLblHtml = `<span class="pl-lbl pl-height-lbl mono" style="left:clamp(68px, ${cxPct.toFixed(2)}%, calc(100% - 68px));">Z = ${Number(insp.altura_mm).toFixed(1)} mm · C${insp.capa_objetivo}</span>`;
+    }
+  }
 
   return `
     <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Temperatura de boquilla por capa">
       <path d="${gridD}" fill="none" stroke="var(--rule)"/>
-      <line x1="0" x2="${W}" y1="${yObjPx.toFixed(1)}" y2="${yObjPx.toFixed(1)}" stroke="var(--limit)" stroke-width="1.5" stroke-dasharray="6 5"/>
+      ${objLineSvg}
       <path vector-effect="non-scaling-stroke" d="${traceD}" fill="none" stroke="${isErr ? "var(--excess)" : "var(--flow)"}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+      ${inspSvg}
     </svg>
     <span class="pl-lbl pl-unit">°C</span>
     ${yHtml}
-    <span class="pl-lbl pl-safe pl-limit" style="bottom:calc(${(100 - yObjPct).toFixed(2)}% + 7px)">${escHtml(t("targetLbl"))} · ${obj.toFixed(0)} °C</span>
+    ${inspLblHtml}
+    ${objLblHtml}
     <span class="pl-lbl pl-layer">${escHtml(t("layerAxis"))}</span>
     <span class="pl-lbl pl-x" style="left:0%">${pts[0].capa}</span>
     <span class="pl-lbl pl-x" style="left:100%">${pts[pts.length - 1].capa}</span>
@@ -2198,12 +3142,14 @@ function renderEmptyStage(ctx, m, bloqueo) {
   const limNote = m.pref != null
     ? (state.lang === "en" ? ` (${Number(m.pref).toFixed(1)} mm³/s profile limit)` : ` (límite configurado: ${Number(m.pref).toFixed(1)} mm³/s)`)
     : "";
+  const demoBtn = `<button type="button" class="ui-btn" style="height:36px;" onclick="abrirDemo('by_object_14_4')">${SVG_IC.flow}<span>${escHtml(t("demoTryBtn"))}</span></button>`;
   const btns = TIENE_PUENTE_ORCA
     ? `<div class="empty-btns">
          <button type="button" class="${bloqueo ? 'ui-btn' : 'copy-btn'}" style="height:36px;font-size:13px;" onclick="abrirSelectorGcode()">${SVG_IC.folder}<span>${escHtml(t("openGcode"))}</span></button>
          <button type="button" class="ui-btn" style="height:36px;" onclick="abrirPipeTip()">${SVG_IC.zap}<span>${escHtml(t("emptyBtnAuto"))}</span></button>
+         ${demoBtn}
        </div>`
-    : "";
+    : `<div class="empty-btns">${demoBtn}</div>`;
   return `
     <div class="empty-stage">
       <div class="empty-printer">${media}</div>
@@ -2226,18 +3172,21 @@ function construirSvgPrint(m) {
 
   if (gTerm.disponible && gTerm.puntos && gTerm.puntos.length >= 2) {
     const pts = gTerm.puntos;
-    const temps = pts.map(p => Number(p.boq_real_c)).filter(v => !isNaN(v));
-    const obj = Number(gTerm.objetivo_c || temps[0] || 200);
-    const minT = Math.floor(Math.min(...temps, obj - 3) - 1);
-    const maxT = Math.ceil(Math.max(...temps, obj + 3) + 1);
+    const temps = pts.map(p => Number(p.boq_real_c)).filter(v => isFinite(v));
+    const tieneObj = gTerm.objetivo_c != null && isFinite(Number(gTerm.objetivo_c));
+    const obj = tieneObj ? Number(gTerm.objetivo_c) : null;
+    const minT = Math.floor((obj != null ? Math.min(...temps, obj - 3) : Math.min(...temps)) - 1);
+    const maxT = Math.ceil((obj != null ? Math.max(...temps, obj + 3) : Math.max(...temps)) + 1);
     const xOf = i => (pL + (i / (pts.length - 1)) * pw).toFixed(1);
     const yOf = v => (pT + (1 - (v - minT) / Math.max(6, maxT - minT)) * ph).toFixed(1);
     const poly = pts.map((p, i) => `${xOf(i)},${yOf(Number(p.boq_real_c))}`).join(" ");
-    const yObj = yOf(obj);
+    const objSvg = obj != null
+      ? `<line x1="${pL}" y1="${yOf(obj)}" x2="${W - pR}" y2="${yOf(obj)}" stroke="#15803D" stroke-width="1.2" stroke-dasharray="4 3"/>
+         <text x="${W - pR}" y="${Math.max(11, Number(yOf(obj)) - 3)}" text-anchor="end" font-size="9" font-family="monospace" fill="#15803D">${escHtml(t("chartObj"))}: ${obj.toFixed(0)} °C</text>`
+      : "";
     return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="145">
-      <line x1="${pL}" y1="${yObj}" x2="${W - pR}" y2="${yObj}" stroke="#15803D" stroke-width="1.2" stroke-dasharray="4 3"/>
+      ${objSvg}
       <polyline fill="none" stroke="#1E5BC6" stroke-width="2" points="${poly}"/>
-      <text x="${W - pR}" y="${Math.max(11, Number(yObj) - 3)}" text-anchor="end" font-size="9" font-family="monospace" fill="#15803D">${escHtml(t("chartObj"))}: ${obj.toFixed(0)} °C</text>
       <text x="${pL}" y="${H - 5}" font-size="9" font-family="monospace" fill="#526071">${escHtml(t("chartLayerPrefix") + pts[0].capa)}</text>
       <text x="${W - pR}" y="${H - 5}" text-anchor="end" font-size="9" font-family="monospace" fill="#526071">${escHtml(t("chartLayerPrefix") + pts[pts.length - 1].capa)}</text>
     </svg>`;
@@ -2266,7 +3215,7 @@ function construirSvgPrint(m) {
       <text x="${W - pR}" y="${H - 5}" text-anchor="end" font-size="9" font-family="monospace" fill="#526071">${escHtml(t("chartLayerPrefix") + pts[pts.length - 1].capa)}</text>
     </svg>`;
   }
-  if (pr.reconocida && pr.escalones_resumen && pr.escalones_resumen.length) {
+  if (esPruebaFlujoMaximo() && pr.escalones_resumen && pr.escalones_resumen.length) {
     const esc = pr.escalones_resumen;
     const maxV = Math.max(...esc.map(e => Number(e.valor || 0)), 1);
     const bw = Math.max(2, pw / esc.length - 1.5);
@@ -2286,6 +3235,16 @@ function construirSvgPrint(m) {
   return `<div style="padding:18px;text-align:center;font-size:8.5pt;color:#526071;">${escHtml(t("chartEmpty"))}</div>`;
 }
 
+function etiquetaSeveridad(sev) {
+  const s = String(sev || "").toUpperCase();
+  if (state.lang === "en") {
+    if (s === "ROJO") return "RED";
+    if (s === "AMARILLO") return "AMBER";
+    if (s === "VERDE") return "GREEN";
+  }
+  return s || "OK";
+}
+
 function construirHojaPdf() {
   const sheet = document.getElementById("print-sheet");
   if (!sheet) return;
@@ -2293,17 +3252,34 @@ function construirHojaPdf() {
   const aj = DATOS.ajustes_orca || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
   const m = metricasActuales();
+  const mg = margenActual(m);
+  const insp = inspeccionarAlturaLocal(state.alturaMm, mg);
   const bn = cuelloActual(m);
   const fmt = v => v != null ? Number(v).toFixed(1) : "—";
-  const avisos = (DATOS.semaforo_prevuelo || {}).avisos || [];
+  const avisos = avisosEfectivos(m, mg);
+  const techoPdf = m.techo;
 
-  const sevCls = bn.severidad === "ROJO" ? "err" : (bn.severidad === "AMARILLO" ? "warn" : (bn.severidad === "OK" ? "ok" : ""));
-  const kpiFlowVal = m.tope != null ? `${fmt(m.tope)} mm³/s` : (m.sliceP98 != null ? `P98 ${fmt(m.sliceP98)}` : "—");
-  const kpiFlowSub = m.tope != null
-    ? `${t("quality")} ${fmt(m.q)} · ${t("speed")} ${fmt(m.s)} [DERIVADO]`
-    : (gFlow.pico_max_mm3s != null ? `${t("chartPeak")} ${fmt(gFlow.pico_max_mm3s)} mm³/s (L${gFlow.capa_pico_max || "?"}) [G-CODE]` : "[NO_EVALUABLE]");
+  const tieneRojoPdf = avisos.some(a => a.severidad === "ROJO");
+  const tieneAmPdf = avisos.some(a => a.severidad === "AMARILLO");
+  let bnTituloPdf = bn.titulo || "—";
+  let bnSevPdf = bn.severidad;
+  if (bn.tipo === "SOLO_PREVUELO") {
+    bnSevPdf = tieneRojoPdf ? "ROJO" : (tieneAmPdf ? "AMARILLO" : "OK");
+    const hPdf = avisos.filter(a => a.categoria !== "FALTANTE" && a.codigo !== "CAMARA_NO_DEFINIDA");
+    if (hPdf.length) bnTituloPdf = (ctx.solo_perfil ? "Perfil activo: " : "Pre-vuelo: ") + hPdf[0].titulo;
+    else bnTituloPdf = ctx.solo_perfil ? "Perfil activo revisado" : "Pre-vuelo G-code completado";
+  }
+  const sevCls = bnSevPdf === "ROJO" ? "err" : (bnSevPdf === "AMARILLO" ? "warn" : (bnSevPdf === "OK" ? "ok" : ""));
+  const kpiFlowVal = techoPdf != null ? `${fmt(techoPdf)} mm³/s` : (m.sliceP98 != null ? `P98 ${fmt(m.sliceP98)}` : "—");
+  const kpiFlowSub = techoPdf != null
+    ? `${t("quality")} ${fmt(m.q)} · ${t("speed")} ${fmt(m.s)} [${etiquetaOrigen("DERIVADO")}]`
+    : (gFlow.pico_max_mm3s != null ? `${t("chartPeak")} ${fmt(gFlow.pico_max_mm3s)} mm³/s (L${gFlow.capa_pico_max || "?"}) [G-CODE]` : `[${etiquetaOrigen("NO_EVALUABLE")}]`);
   const kpiProfVal = m.pref != null ? `${fmt(m.pref)} mm³/s` : "—";
-  const kpiProfSub = (m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / perfil [G-CODE]` : "[PERFIL]";
+  const kpiProfSub = esPruebaFlujoMaximo()
+    ? (techoPdf != null ? `${t("mtCalibRec")} ${fmt(m.active)} mm³/s (${mg.objetivoPct}%) [${etiquetaOrigen("DERIVADO")}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`)
+    : ((mg.margenPct != null)
+        ? `${t("mtMargin")} ${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)} % @ ${mg.objetivoPct}% [${etiquetaOrigen("DERIVADO")}]`
+        : ((m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / ${state.lang === "en" ? "profile" : "perfil"} [${etiquetaOrigen(mg.origenDeclarado)}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`));
   const tC1 = aj.nozzle_temperature_initial_layer_actual;
   const tC = aj.nozzle_temperature;
   const kpiTempVal = tC != null ? `${Math.round(tC)} °C` : "—";
@@ -2321,9 +3297,9 @@ function construirHojaPdf() {
       const cls = a.severidad === "ROJO" ? "err" : "warn";
       filas.push(`<tr>
         <td><b>${escHtml(traducirTextoDinamico(a.titulo))}</b></td>
-        <td><span class="ps-tag ${cls}">${escHtml(a.severidad)}</span></td>
+        <td><span class="ps-tag ${cls}">${escHtml(etiquetaSeveridad(a.severidad))}</span></td>
         <td>${escHtml(traducirTextoDinamico(a.detalle))}</td>
-        <td><span class="ps-tag">${escHtml(a.origen || "G-CODE")}</span></td>
+        <td><span class="ps-tag">${escHtml(etiquetaOrigen(a.origen || "G-CODE"))}</span></td>
       </tr>`);
     });
   } else {
@@ -2334,25 +3310,35 @@ function construirHojaPdf() {
       <td><span class="ps-tag">G-CODE</span></td>
     </tr>`);
   }
+  if (insp && insp.disponible) {
+    filas.push(`<tr>
+      <td><b>${escHtml(t("hrTitle").replace("{z}", insp.altura_mm.toFixed(1)))}</b></td>
+      <td><span class="ps-tag">${escHtml(t("hrLayers").replace("{a}", insp.ventana.capa_desde).replace("{b}", insp.ventana.capa_hasta))}</span></td>
+      <td>${escHtml(insp.resumen)}</td>
+      <td><span class="ps-tag">${escHtml(t("originMeasured"))}</span></td>
+    </tr>`);
+  }
   const comps = { ...DATOS.componentes };
-  if (String(comps.boquilla?.valor).endsWith("mm³/s") && state.alturaMm != null) {
-    comps.boquilla = { ...comps.boquilla, valor: m.tope == null ? "—" : `${fmt(m.tope)} mm³/s` };
+  if (String(comps.boquilla?.valor).endsWith("mm³/s")) {
+    comps.boquilla = techoPdf == null
+      ? { ...comps.boquilla, estado: "NO_EVALUABLE", etiqueta: "Sin dato", valor: "—", detalle: t("measureFirst"), origen: "NO_EVALUABLE" }
+      : { ...comps.boquilla, valor: `${fmt(techoPdf)} mm³/s` };
   }
   [[t("compHeater"), comps.calentador], [t("compNozzle"), comps.boquilla], [t("compRhythm"), comps.ritmo]].forEach(([nom, c]) => {
     if (!c) return;
     const cls = c.estado === "OK" ? "ok" : (c.estado === "ERROR" ? "err" : (c.estado === "AVISO" ? "warn" : ""));
-    const etq = nom === t("compNozzle") ? fmtBoquilla(c.etiqueta) : traducirTextoDinamico(c.etiqueta || "—");
+    const etq = nom === t("compNozzle") ? traducirTextoDinamico(fmtBoquilla(c.etiqueta)) : traducirTextoDinamico(c.etiqueta || "—");
     filas.push(`<tr>
       <td><b>${escHtml(nom)}</b></td>
       <td><span class="ps-tag ${cls}">${escHtml(etq)}</span></td>
       <td>${escHtml(traducirTextoDinamico((c.valor && c.valor !== "—" ? c.valor + " · " : "") + (c.detalle || "")))}</td>
-      <td><span class="ps-tag">${escHtml(c.origen || "NO_EVALUABLE")}</span></td>
+      <td><span class="ps-tag">${escHtml(etiquetaOrigen(c.origen || "NO_EVALUABLE"))}</span></td>
     </tr>`);
   });
 
   const durTxt = fmtDurShort(ctx.duracion_planeada_s);
   const subMeta = [
-    ctx.impresora || "OrcaSlicer",
+    traducirTextoDinamico(ctx.impresora || "OrcaSlicer"),
     `${ctx.boquilla_diametro_mm ? ctx.boquilla_diametro_mm + " mm · " : ""}${fmtBoquilla(ctx.boquilla_material)}`,
     traducirTextoDinamico(ctx.material || "—"),
     ctx.total_capas ? `${ctx.total_capas} ${t("chartLayers")}` : "",
@@ -2360,13 +3346,18 @@ function construirHojaPdf() {
     ctx.filamento_estimado_g ? `${Number(ctx.filamento_estimado_g).toFixed(1)} g` : ""
   ].filter(Boolean).join(" · ");
 
+  const demoPdfNote = DATOS.es_demo
+    ? `<div style="font-size:8pt;font-weight:700;color:#1E5BC6;margin-bottom:2px;">${escHtml(state.lang === "en" ? (DATOS.nota_demo_en || t("demoBarLbl")) : (DATOS.nota_demo || t("demoBarLbl")))}</div>`
+    : "";
+
   sheet.innerHTML = `
     <div class="ps-header">
       <div class="ps-brand">${SVG_LOGO_R_PDF}<div><div class="ps-title">${escHtml(t("pdfDocTitle"))}</div><div class="ps-sub">${escHtml(t("pdfDocSub"))}</div></div></div>
       <div class="ps-meta"><div><b>${escHtml(ctx.archivo_gcode || "OrcaSlicer")}</b></div><div>SHA-256: ${escHtml(ctx.sha256_16 || "—")} · ${escHtml((DATOS.generado_utc || "").replace("T", " ").replace("Z", " UTC"))}</div></div>
     </div>
     <div class="ps-banner ${sevCls}">
-      <div style="font-weight:800;font-size:10.5pt;">${escHtml(traducirTextoDinamico(bn.titulo || "—"))}</div>
+      ${demoPdfNote}
+      <div style="font-weight:800;font-size:10.5pt;">${escHtml(traducirTextoDinamico(bnTituloPdf))}</div>
       <div style="font-size:8.4pt;color:#334155;margin-top:2px;">${escHtml(subMeta)}</div>
       <div style="font-size:8.2pt;color:#526071;margin-top:2px;">${escHtml(traducirTextoDinamico(bn.resumen || ""))}</div>
     </div>
@@ -2470,6 +3461,8 @@ function formatearFilaHallazgo(a, ctx, aj) {
 
 function render() {
   const m = metricasActuales();
+  const mg = margenActual(m);
+  const insp = inspeccionarAlturaLocal(state.alturaMm, mg);
   const ctx = DATOS.contexto || {};
   const comps = DATOS.componentes || {};
   const bn = cuelloActual(m);
@@ -2501,6 +3494,8 @@ function render() {
   document.getElementById("lbl-opt-csv").textContent = t("optCsv");
   document.getElementById("lbl-opt-csv-sub").textContent = t("optCsvSub");
   document.getElementById("lbl-opt-comm").textContent = t("optComm");
+  document.getElementById("lbl-opt-demo").textContent = t("optDemo");
+  document.getElementById("lbl-opt-demo-sub").textContent = t("optDemoSub");
   document.getElementById("lbl-opt-guide").textContent = t("optGuide");
   document.getElementById("lbl-opt-mode").textContent = t("optMode");
   document.getElementById("lbl-opt-style").textContent = t("optStyle");
@@ -2510,7 +3505,7 @@ function render() {
   setStatusTxt(state.fuenteTxt || ctx.archivo_gcode || t("ready"));
 
   // Franja de hardware
-  document.getElementById("hw-printer").textContent = ctx.impresora || (state.lang === "en" ? "Printer" : "Impresora");
+  document.getElementById("hw-printer").textContent = traducirTextoDinamico(ctx.impresora || (state.lang === "en" ? "Printer" : "Impresora"));
   const diamTxt = ctx.boquilla_diametro_mm ? `${ctx.boquilla_diametro_mm} mm` : "—";
   const boqMatDecl = esBoquillaDeclarada(ctx.boquilla_material);
   document.getElementById("hw-nozzle").textContent = boqMatDecl
@@ -2530,8 +3525,9 @@ function render() {
   const esSoloPerfil = !!ctx.solo_perfil || (!ctx.total_capas && !gFlow.disponible && !gTerm.disponible && !pr.reconocida);
   const totCapas = ctx.total_capas || 0;
   const conExtr = ctx.capas_con_extrusion || (gFlow.puntos ? gFlow.puntos.length : 0);
+  const layerUnit = totCapas === 1 ? (state.lang === "en" ? "layer" : "capa") : t("layersWord");
   const layersTxt = totCapas > 0
-    ? (conExtr > 0 && conExtr !== totCapas ? `${totCapas} ${t("layersWord")} (${conExtr} ${t("withExtrusion")})` : `${totCapas} ${t("layersWord")}`)
+    ? (conExtr > 0 && conExtr !== totCapas ? `${totCapas} ${layerUnit} (${conExtr} ${t("withExtrusion")})` : `${totCapas} ${layerUnit}`)
     : t("noLayersYet");
   document.getElementById("hw-layers").textContent = layersTxt;
 
@@ -2539,8 +3535,8 @@ function render() {
   document.getElementById("hw-time-wrap").classList.toggle("hidden", !durTxt);
   document.getElementById("hw-time").textContent = durTxt || "";
 
-  // Determinar hallazgos vs datos faltantes
-  const avisosAll = (DATOS.semaforo_prevuelo || {}).avisos || [];
+  // Determinar hallazgos vs datos faltantes (R04: usa fuente común dinámica avisosEfectivos)
+  const avisosAll = avisosEfectivos(m, mg);
   const hallazgosAll = avisosAll.filter(a => a.categoria !== "FALTANTE" && a.codigo !== "CAMARA_NO_DEFINIDA");
   const faltantesAvisos = avisosAll.filter(a => a.categoria === "FALTANTE" || a.codigo === "CAMARA_NO_DEFINIDA");
 
@@ -2556,12 +3552,15 @@ function render() {
 
   const picoMax = gFlow.pico_max_mm3s != null ? Number(gFlow.pico_max_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null);
   const limPref = m.pref != null ? Number(m.pref) : null;
-  const flujoExcede = !tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && picoMax > limPref * 1.15;
-  const flujoTopado = !tieneVernier && tieneFlow && !flujoExcede && (gFlow.capas_topadas_total || 0) > 0 && limPref && limPref > 0;
+  const flujoExcede = gFlow.flujo_exceso_perfil_detectado != null
+    ? (!tieneVernier && !!gFlow.flujo_exceso_perfil_detectado)
+    : (!tieneVernier && tieneFlow && picoMax != null && limPref && limPref > 0 && picoMax > limPref * 1.15);
+  const flujoTopado = !tieneVernier && tieneFlow && !flujoExcede && !gFlow.flujo_perfil_es_minimo_multislot && (gFlow.capas_topadas_total || 0) > 0 && limPref && limPref > 0;
+  const maxExcedeMedidoHero = !tieneVernier && (mg.maxExcedeMedido || mg.maxExcedeTechoOp);
 
   const bloqueo = hallazgosAll.find(a => a.codigo === "BOQUILLA_LATON_ABRASIVO");
   const bloqueoTraslado = hallazgosAll.find(a => a.codigo === "TRASLADO_BAJO_POR_OBJETO");
-  const conTope = tieneVernier && m.tope != null;
+  const conTope = tieneVernier && m.techo != null;
   const objetivo = t(state.goal);
   const porcentaje = m.activePct;
   if (bloqueo) {
@@ -2583,16 +3582,17 @@ function render() {
     statusTxt = t("statusFix");
     const mHolg = String(bloqueoTraslado.titulo || "").match(/(-?[\d.]+)\s*mm/);
     const valHolg = mHolg ? Number(mHolg[1]) : null;
-    const esColision = valHolg !== null && !Number.isNaN(valHolg) && valHolg < 0;
-    heroTitle = esColision
-      ? (state.lang === "en" ? "By-object travel collision" : "Colisión en traslado por objeto")
-      : (state.lang === "en" ? "Low-clearance by-object travel" : "Traslado bajo por objeto");
+    const esInterf = valHolg !== null && !Number.isNaN(valHolg) && valHolg < 0;
+    heroTitle = esInterf
+      ? (state.lang === "en" ? "Possible by-object interference" : "Posible interferencia entre objetos")
+      : (state.lang === "en" ? "Low by-object clearance" : "Holgura baja entre objetos");
     heroBadge = mHolg
-      ? (esColision
-          ? (state.lang === "en" ? `${mHolg[1]} mm collision` : `${mHolg[1]} mm choque`)
+      ? (esInterf
+          ? (state.lang === "en" ? `${mHolg[1]} mm interference` : `${mHolg[1]} mm interferencia`)
           : (state.lang === "en" ? `${mHolg[1]} mm clearance` : `${mHolg[1]} mm holgura`))
-      : (state.lang === "en" ? "Collision risk" : "Riesgo de choque");
-    findingHtml = escHtml(traducirTextoDinamico(bloqueoTraslado.detalle || ""));
+      : (state.lang === "en" ? "Interference risk" : "Posible interferencia");
+    const detTrSinDup = String(bloqueoTraslado.detalle || "").replace(/\s*Recomendación:.*$/i, "");
+    findingHtml = escHtml(traducirTextoDinamico(detTrSinDup));
     adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
   } else if (tieneVernier) {
     const isErr = bn.severidad === "ROJO";
@@ -2603,7 +3603,7 @@ function render() {
     const fusion = bn.tipo === "ZONA_FUSION_BOQUILLA" && conTope;
     heroTitle = limiteTelemetria ? traducirTextoDinamico(bn.titulo)
       : (fusion ? (state.lang === "en" ? "Likely melt-zone / extruder limit" : "Posible límite de fusión / extrusor") : "Max Flowrate");
-    heroBadge = conTope ? `${t("cleanCeiling")}: ${fmt(m.tope)} mm³/s` : "";
+    heroBadge = conTope ? `${t("cleanCeiling")}: ${fmt(m.techo)} mm³/s` : "";
     heroBadgeCls = isErr ? "" : "info";
     if (limiteTelemetria || fusion) {
       findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
@@ -2637,25 +3637,59 @@ function render() {
     heroBadgeCls = "";
     findingHtml = escHtml(traducirTextoDinamico(p0.detalle || bn.resumen || ""));
     adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || p0.detalle || ""))}</span>`;
-  } else if (flujoExcede) {
-    heroAvisoCodigo = "FLUJO_SOBRE_LIMITE_PERFIL";
-    const pctOver = Math.round(((picoMax - limPref) / limPref) * 100);
+  } else if (flujoExcede || maxExcedeMedidoHero) {
+    heroAvisoCodigo = flujoExcede ? "FLUJO_SOBRE_LIMITE_PERFIL" : "FLUJO_MAX_EXCEDE_MEDIDO";
+    const slotExc = (flujoExcede && gFlow.flujo_perfil_es_minimo_multislot)
+      ? (gFlow.flujo_max_por_slot_observado || [])
+          .filter(s => s && s.excede_limite_heuristico && s.limite_perfil_mm3s > 0)
+          .sort((a, b) => (Number(b.flujo_max_observado_mm3s || 0) / Number(b.limite_perfil_mm3s)) - (Number(a.flujo_max_observado_mm3s || 0) / Number(a.limite_perfil_mm3s)))[0] || null
+      : null;
+    const refCap = (maxExcedeMedidoHero && !flujoExcede)
+      ? (mg.maxExcedeMedido ? mg.medido : mg.techoOp)
+      : (slotExc ? Number(slotExc.limite_perfil_mm3s) : limPref);
+    const pkMostrar = (maxExcedeMedidoHero && !flujoExcede)
+      ? mg.gcodeMax
+      : (slotExc ? Number(slotExc.flujo_max_observado_mm3s) : picoMax);
+    const pctOver = (refCap && pkMostrar != null) ? Math.round(((pkMostrar - refCap) / refCap) * 100) : 0;
     statusCls = "warn";
     statusIc = SVG_IC.warn;
     statusTxt = t("statusCheck");
-    heroTitle = t("heroFlowHigh");
-    heroBadge = `+${pctOver} %`;
+    heroTitle = (maxExcedeMedidoHero && !flujoExcede)
+      ? (mg.maxExcedeMedido
+          ? (state.lang === "en" ? "Max peak exceeds measured ceiling" : "Pico máximo rebasa tu techo medido")
+          : (state.lang === "en" ? "Max peak exceeds target ceiling" : "Pico máximo rebasa tu techo operativo"))
+      : t("heroFlowHigh");
+    heroBadge = pctOver > 0 ? `+${pctOver} %` : (state.lang === "en" ? "Warning" : "Aviso");
     heroBadgeCls = "warn";
-    const cIni = gFlow.capas_exceso_inicio ?? gFlow.capa_pico_max ?? 1;
-    const cFin = gFlow.capas_exceso_fin ?? cIni;
-    const capasFrag = cFin !== cIni
-      ? t("findingLayerRange").replace("{a}", escHtml(cIni)).replace("{b}", escHtml(cFin))
-      : t("findingLayerSingle").replace("{a}", escHtml(cIni));
-    findingHtml = t("findingFlowOverTpl")
-      .replace("{pico}", escHtml(fmt(picoMax)))
-      .replace("{capas}", capasFrag)
-      .replace("{lim}", escHtml(fmt(limPref)));
-    adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlow")}</span>`;
+    if (maxExcedeMedidoHero && !flujoExcede) {
+      const refKindEn = mg.maxExcedeMedido
+        ? `measured ceiling (<strong>${escHtml(fmt(refCap))} mm³/s</strong>)`
+        : `target ceiling (<strong>${escHtml(fmt(refCap))} mm³/s</strong>, ${mg.objetivoPct}% of ${escHtml(fmt(mg.medido))} mm³/s measured)`;
+      const refKindEs = mg.maxExcedeMedido
+        ? `techo medido (<strong>${escHtml(fmt(refCap))} mm³/s</strong>)`
+        : `techo operativo (<strong>${escHtml(fmt(refCap))} mm³/s</strong>, ${mg.objetivoPct} % de ${escHtml(fmt(mg.medido))} mm³/s medido)`;
+      findingHtml = state.lang === "en"
+        ? `Actual max flow of <strong>${escHtml(fmt(mg.gcodeMax))} mm³/s</strong> exceeds your ${refKindEn}${mg.gcodeP98 != null ? ` even though P98 is ${escHtml(fmt(mg.gcodeP98))} mm³/s` : ""}.`
+        : `El flujo máximo real de <strong>${escHtml(fmt(mg.gcodeMax))} mm³/s</strong> rebasa tu ${refKindEs}${mg.gcodeP98 != null ? ` aunque el P98 sea ${escHtml(fmt(mg.gcodeP98))} mm³/s` : ""}.`;
+      adviceHtml = `${SVG_IC.advice}<span>${state.lang === "en" ? "Review the peak layers or lower volumetric speed before printing." : "Revisa las capas pico o reduce velocidad antes de imprimir."}</span>`;
+    } else if (slotExc) {
+      const etqSlot = `T${slotExc.slot}${slotExc.material ? ` (${slotExc.material})` : ""}`;
+      findingHtml = state.lang === "en"
+        ? `Active slot <strong>${escHtml(etqSlot)}</strong> peaks at <strong>${escHtml(fmt(pkMostrar))} mm³/s</strong>, above its declared <strong>${escHtml(fmt(refCap))} mm³/s</strong> cap.`
+        : `El slot activo <strong>${escHtml(etqSlot)}</strong> alcanza <strong>${escHtml(fmt(pkMostrar))} mm³/s</strong>, sobre su límite declarado de <strong>${escHtml(fmt(refCap))} mm³/s</strong>.`;
+      adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlow")}</span>`;
+    } else {
+      const cIni = gFlow.capas_exceso_inicio ?? gFlow.capa_pico_max ?? 1;
+      const cFin = gFlow.capas_exceso_fin ?? cIni;
+      const capasFrag = cFin !== cIni
+        ? t("findingLayerRange").replace("{a}", escHtml(cIni)).replace("{b}", escHtml(cFin))
+        : t("findingLayerSingle").replace("{a}", escHtml(cIni));
+      findingHtml = t("findingFlowOverTpl")
+        .replace("{pico}", escHtml(fmt(picoMax)))
+        .replace("{capas}", capasFrag)
+        .replace("{lim}", escHtml(fmt(limPref)));
+      adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlow")}</span>`;
+    }
   } else if (hallazgosAll.length) {
     const p0 = hallazgosAll[0];
     heroAvisoCodigo = p0.codigo;
@@ -2678,15 +3712,25 @@ function render() {
       findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
       adviceHtml = `${SVG_IC.advice}<span>${t("adviceProfileOk")}</span>`;
     } else if (flujoTopado) {
+      const nTop = Number(gFlow.capas_topadas_total || 0);
       findingHtml = t("findingFlowCappedTpl")
         .replace("{pico}", escHtml(fmt(picoMax)))
         .replace("{lim}", escHtml(fmt(limPref)))
-        .replace("{n}", escHtml(gFlow.capas_topadas_total));
+        .replace("{n}", escHtml(nTop))
+        .replace(/\b1 capas\b/g, "1 capa")
+        .replace(/\b1 layers\b/g, "1 layer");
       adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlowCapped")}</span>`;
     } else {
-      findingHtml = (picoMax != null && limPref)
-        ? t("findingFlowTpl").replace("{pico}", escHtml(fmt(picoMax))).replace("{capas}", t("findingLayerSingle").replace("{a}", escHtml(gFlow.capa_pico_max || 1))).replace("{lim}", escHtml(fmt(limPref)))
-        : escHtml(t("findingsAllOk"));
+      if (picoMax != null && gFlow.flujo_perfil_es_minimo_multislot) {
+        const capaPk = t("findingLayerSingle").replace("{a}", escHtml(gFlow.capa_pico_max || 1));
+        findingHtml = state.lang === "en"
+          ? `Peak of <strong>${escHtml(fmt(picoMax))} mm³/s</strong> on ${capaPk}, within your active per-slot profile limits.`
+          : `Pico de <strong>${escHtml(fmt(picoMax))} mm³/s</strong> en ${capaPk}, dentro de los límites por slot activo.`;
+      } else {
+        findingHtml = (picoMax != null && limPref)
+          ? t("findingFlowTpl").replace("{pico}", escHtml(fmt(picoMax))).replace("{capas}", t("findingLayerSingle").replace("{a}", escHtml(gFlow.capa_pico_max || 1))).replace("{lim}", escHtml(fmt(limPref)))
+          : escHtml(t("findingsAllOk"));
+      }
       adviceHtml = `${SVG_IC.advice}<span>${t("adviceFlowOk")}</span>`;
     }
   }
@@ -2698,11 +3742,34 @@ function render() {
   document.getElementById("hero-finding").innerHTML = findingHtml;
   document.getElementById("hero-advice").innerHTML = adviceHtml;
 
+  // Barra discreta de modo demo real del taller
+  const demoBar = document.getElementById("demo-bar");
+  if (demoBar) {
+    demoBar.classList.toggle("hidden", !state.demoId);
+    if (state.demoId) {
+      document.getElementById("demo-bar-lbl").textContent = t("demoBarLbl") + " ·";
+      const d1 = document.getElementById("demo-btn-1");
+      const d2 = document.getElementById("demo-btn-2");
+      d1.textContent = t("demoCase1");
+      d2.textContent = t("demoCase2");
+      d1.classList.toggle("active", state.demoId === "by_object_14_4");
+      d2.classList.toggle("active", state.demoId === "asa_max_flow_csv");
+      const exitBtn = document.getElementById("demo-btn-exit");
+      exitBtn.textContent = t("demoExit");
+      exitBtn.classList.toggle("hidden", !state.datosUsuario);
+    }
+  }
+
   // Selector Calidad / Velocidad + margen editable (SÓLO en Max Flowrate)
   const goalPills = document.getElementById("goal-pills");
   const marginWrap = document.getElementById("margin-wrap");
+  const convNote = document.getElementById("margin-conv-note");
   goalPills.classList.toggle("hidden", !conTope);
   if (marginWrap) marginWrap.classList.toggle("hidden", !conTope);
+  if (convNote) {
+    convNote.classList.toggle("hidden", !conTope);
+    convNote.textContent = t("convEditable");
+  }
   if (conTope) {
     goalPills.setAttribute("aria-label", t("cleanCeiling"));
     for (const [id, goal] of [["btn-gq", "quality"], ["btn-gs", "speed"]]) {
@@ -2717,7 +3784,7 @@ function render() {
     const lblM = document.getElementById("lbl-margin");
     const inM = document.getElementById("pct-margin");
     if (lblM) lblM.textContent = t("marginLbl");
-    if (inM && Number(inM.value) !== state.marginPct) inM.value = String(state.marginPct);
+    if (inM && document.activeElement !== inM && Number(inM.value) !== state.marginPct) inM.value = String(state.marginPct);
   }
 
   // Selector de gráfica (cuando hay CSV térmico + curva de flujo o escalones)
@@ -2743,23 +3810,84 @@ function render() {
   const figEl = document.getElementById("plot-figure");
   const plotBox = document.getElementById("plot-box");
   figEl.classList.toggle("is-empty", modoGraf === "empty");
-  if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow);
-  else if (modoGraf === "thermal") plotBox.innerHTML = renderPlotThermal(gTerm);
+  if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow, insp);
+  else if (modoGraf === "thermal") plotBox.innerHTML = renderPlotThermal(gTerm, insp);
   else if (modoGraf === "steps") plotBox.innerHTML = renderPlotSteps(pr, m);
   else plotBox.innerHTML = renderEmptyStage(ctx, m, bloqueo);
 
-  // Vernier interactivo (SÓLO en Max Flowrate)
+  // Tira compacta «Triángulo de margen» (calibración vs pieza normal; separa P98 y Máx real)
+  const mtEl = document.getElementById("margin-triangle");
+  const mostrarTriangulo = !esSoloPerfil && (mg.declarado != null || mg.gcodeP98 != null || mg.gcodeMax != null || mg.medido != null);
+  if (mtEl) {
+    mtEl.classList.toggle("hidden", !mostrarTriangulo);
+    if (mostrarTriangulo) {
+      const focoMed = document.activeElement && document.activeElement.id === "measured-flow-in";
+      const prevSel = focoMed ? document.activeElement.selectionStart : null;
+      const valDecl = mg.declarado != null ? `${fmt(mg.declarado)} mm³/s` : "—";
+      const pctTxt = mg.pctCerca != null ? ` · ${mg.pctCerca}${state.lang === "en" ? "%" : " %"} ${t("mtNearCap")}` : "";
+      const p98Txt = mg.gcodeP98 != null ? `P98 ${fmt(mg.gcodeP98)}` : "";
+      const maxDiff = mg.gcodeMax != null && (mg.gcodeP98 == null || Math.abs(mg.gcodeMax - mg.gcodeP98) >= 0.1);
+      const maxTxt = maxDiff ? `${p98Txt ? " · " : ""}${state.lang === "en" ? "Max" : "Máx"} ${fmt(mg.gcodeMax)}` : "";
+      const valGc = (p98Txt || maxTxt) ? `${p98Txt}${maxTxt} mm³/s${pctTxt}` : "—";
+      const gcCls = (!tieneVernier && (mg.maxExcedeMedido || mg.maxExcedeTechoOp)) ? " is-warn" : "";
+      const valMedStr = state.medidoOverride != null ? String(state.medidoOverride) : (m.techo != null ? Number(m.techo).toFixed(1) : "");
+      let deltaHtml = "";
+      if (tieneVernier) {
+        if (m.techo != null) {
+          deltaHtml = `<span class="mt-item"><span>${escHtml(t("mtCalibRec"))} @ ${mg.objetivoPct}%:</span><strong class="mt-delta mono">${fmt(m.active)} mm³/s</strong><span class="origin-tag is-derived">${escHtml(t("originDerived"))}</span></span>`;
+        }
+      } else if (mg.margenPct != null) {
+        const dCls = (mg.margenPct < 0 || mg.maxExcedeMedido) ? "is-hot" : ((mg.margenPct < 10 || mg.maxExcedeTechoOp) ? "is-warn" : "");
+        const maxWarn = mg.maxExcedeMedido ? (state.lang === "en" ? " · Max > cap" : " · Máx > tope") : "";
+        deltaHtml = `<span class="mt-item"><span>${escHtml(t("mtMargin"))} @ ${mg.objetivoPct}%:</span><strong class="mt-delta mono ${dCls}">${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}${state.lang === "en" ? "%" : " %"}${escHtml(maxWarn)}</strong><span class="origin-tag is-derived">${escHtml(t("originDerived"))}</span><span class="conv-note">${escHtml(t("convEditable"))}</span></span>`;
+      }
+      if (!focoMed) {
+        mtEl.innerHTML =
+          `<span class="mt-item"><span>${escHtml(t("mtProfile"))}:</span><strong class="mono">${escHtml(valDecl)}</strong><span class="origin-tag ${claseOrigen(mg.origenDeclarado)}">${escHtml(etiquetaOrigen(mg.origenDeclarado))}</span></span>` +
+          `<span class="mt-item${gcCls}"><span>${escHtml(tieneVernier ? (state.lang === "en" ? "Test peak" : "Pico prueba") : t("mtGcode"))}:</span><strong class="mono">${escHtml(valGc)}</strong><span class="origin-tag">${escHtml(t("originGcode"))}</span></span>` +
+          `<label class="mt-item" for="measured-flow-in"><span>${escHtml(t("mtYours"))}:</span><input id="measured-flow-in" class="mt-input mono" type="number" min="0.5" max="120" step="0.1" placeholder="${escHtml(t("mtMeasuredPh"))}" value="${escHtml(valMedStr)}" oninput="onMeasuredFlowInput(this.value)" /><span class="height-unit mono">mm³/s</span>` +
+          `<span id="mt-med-orig" class="origin-tag ${claseOrigen(mg.origenMedido)}">${escHtml(etiquetaOrigen(mg.origenMedido))}</span></label>` +
+          `<span id="mt-delta-slot" class="mt-item">${deltaHtml}</span>`;
+      } else {
+        const origM = document.getElementById("mt-med-orig");
+        if (origM) {
+          origM.className = `origin-tag ${claseOrigen(mg.origenMedido)}`;
+          origM.textContent = etiquetaOrigen(mg.origenMedido);
+        }
+        const slotD = document.getElementById("mt-delta-slot");
+        if (slotD) slotD.innerHTML = deltaHtml;
+        if (prevSel != null) try { document.activeElement.setSelectionRange(prevSel, prevSel); } catch (e) {}
+      }
+    }
+  }
+
+  // Barra «¿Falló a una altura?» para CUALQUIER G-code + Vernier integrado en Max Flowrate
+  const zMaxReal = obtenerZMax();
+  const puedeInspeccionarAltura = !esSoloPerfil && (tieneVernier || (DATOS.capas_inspeccion || []).length > 0 || zMaxReal > 0);
   const vStrip = document.getElementById("vernier-strip");
-  vStrip.classList.toggle("hidden", !tieneVernier);
-  if (tieneVernier) {
-    document.getElementById("lbl-vernier").textContent = t("vernier");
-    const zMax = Math.max(...pr.escalones_resumen.map(x => x.z_hasta || 0)) || 10;
+  vStrip.classList.toggle("hidden", !puedeInspeccionarAltura);
+  if (puedeInspeccionarAltura) {
+    document.getElementById("lbl-vernier").textContent = tieneVernier ? t("vernier") : t("inspectHeightLbl");
+    const zMax = zMaxReal > 0 ? zMaxReal : 10;
     const sl = document.getElementById("vernier-sl");
+    sl.min = tieneVernier ? "0.5" : "0";
     sl.max = zMax.toFixed(1);
-    sl.value = state.alturaMm ?? sl.min;
+    sl.value = state.alturaMm != null ? String(state.alturaMm) : sl.min;
     sl.setAttribute("aria-valuetext", state.alturaMm != null ? `${state.alturaMm.toFixed(1)} mm` : t("measureFirst"));
+    const inH = document.getElementById("height-num");
+    if (inH) {
+      inH.max = zMax.toFixed(1);
+      if (document.activeElement !== inH) inH.value = state.alturaMm != null ? state.alturaMm.toFixed(1) : "";
+    }
+    const origEl = document.getElementById("height-origin");
+    if (origEl) origEl.textContent = t("originMeasured");
+    const clrBtn = document.getElementById("height-clear");
+    if (clrBtn) {
+      clrBtn.classList.toggle("hidden", state.alturaMm == null);
+      clrBtn.setAttribute("aria-label", t("clearHeightAria"));
+    }
     document.getElementById("vernier-val").textContent = state.alturaMm != null ? `${state.alturaMm.toFixed(1)} mm` : "—";
-    document.getElementById("vernier-caps").textContent = m.falla == null ? "" : `${t("fail")}: ${fmt(m.falla)} mm³/s`;
+    document.getElementById("vernier-caps").textContent = tieneVernier && m.falla != null ? `${t("fail")}: ${fmt(m.falla)} mm³/s` : "";
   }
 
   // Un único protagonista: sólo ofrecer Copiar límite cuando Max Flowrate calculó un nuevo tope real.
@@ -2789,6 +3917,44 @@ function render() {
   const hint = document.getElementById("action-hint");
   hint.classList.toggle("hidden", !!bloqueo || esSoloPerfil || !conTope);
   hint.textContent = t("hintPaste");
+  const actRow = document.getElementById("actions-row");
+  if (actRow) actRow.classList.toggle("hidden", !bloqueo && !conTope);
+
+  // Columna derecha: Qué cambió cerca de X mm (inspección asimétrica en vivo + selector de objeto)
+  const secHr = document.getElementById("sec-height-report");
+  const hrRule = document.getElementById("hr-height-report");
+  if (secHr && hrRule) {
+    const showInsp = !!(insp && insp.disponible);
+    secHr.classList.toggle("hidden", !showInsp);
+    hrRule.classList.toggle("hidden", !showInsp);
+    if (showInsp) {
+      document.getElementById("lbl-height-report").textContent = t("hrTitle").replace("{z}", insp.altura_mm.toFixed(1));
+      document.getElementById("badge-height-report").textContent = `C${insp.capa_objetivo} · ${t("hrLayers").replace("{a}", insp.ventana.capa_desde).replace("{b}", insp.ventana.capa_hasta)}`;
+      const pickerEl = document.getElementById("height-obj-picker");
+      if (pickerEl) {
+        const coinc = insp.coincidencias_objetos || [];
+        pickerEl.classList.toggle("hidden", coinc.length <= 1);
+        if (coinc.length > 1) {
+          pickerEl.innerHTML = coinc.map(o =>
+            `<button type="button" class="demo-pill${Number(o.obj_idx) === Number(insp.obj_idx) ? " active" : ""}" onclick="selectInspectObj(${Number(o.obj_idx)})">${escHtml(t("hrObjLbl"))} ${Number(o.obj_idx)} · C${Number(o.capa)}</button>`
+          ).join("");
+        }
+      }
+      document.getElementById("height-report-summary").textContent = insp.resumen;
+      const ulH = document.getElementById("list-height-changes");
+      if (insp.cambios && insp.cambios.length) {
+        ulH.innerHTML = insp.cambios.map(ch =>
+          `<li class="${ch.origen === "MEDIDO" ? "is-measured" : ""}">` +
+          `<span class="hr-title">${escHtml(ch.titulo)}${ch.capa != null ? ` · C${escHtml(ch.capa)}` : ""}</span>` +
+          `<span class="origin-tag ${claseOrigen(ch.origen)}">${escHtml(etiquetaOrigen(ch.origen))}</span>` +
+          `<p class="hr-detail">${escHtml(ch.detalle)}</p>` +
+          `</li>`
+        ).join("");
+      } else {
+        ulH.innerHTML = "";
+      }
+    }
+  }
 
   // Columna derecha: Telemetría CSV separada de Otros hallazgos (evita inflar el contador con estados OK)
   const filasTel = [];
@@ -2815,19 +3981,31 @@ function render() {
     }
   }
 
-  // Columna derecha: Otros hallazgos (sólo alertas reales, sin repetir Hero ni OKs de telemetría)
+  // Columna derecha: Otros hallazgos (M17: contar todos y permitir desplegar extras)
   const otrosHallazgos = hallazgosAll.filter(a => a.codigo !== heroAvisoCodigo);
-  const filasAside = [];
+  const todosAside = [];
   if (bloqueo && ["TERMICO_CALENTADOR", "RITMO_EJES"].includes(bn.tipo)) {
-    filasAside.push(formatearFilaHallazgo({ ...bn, detalle: bn.accion }, ctx, aj));
+    todosAside.push(formatearFilaHallazgo({ ...bn, detalle: bn.accion }, ctx, aj));
   }
-  otrosHallazgos.slice(0, 4).forEach(a => filasAside.push(formatearFilaHallazgo(a, ctx, aj)));
+  otrosHallazgos.forEach(a => todosAside.push(formatearFilaHallazgo(a, ctx, aj)));
+  const maxVis = state.mostrarTodosHallazgos ? todosAside.length : 4;
+  const visiblesAside = todosAside.slice(0, maxVis);
+  const extrasCount = Math.max(0, todosAside.length - 4);
 
   document.getElementById("lbl-findings").textContent = t("findingsH");
-  document.getElementById("cnt-findings").textContent = String(filasAside.length);
-  document.getElementById("list-findings").innerHTML = filasAside.length
-    ? filasAside.join("")
+  document.getElementById("cnt-findings").textContent = String(todosAside.length);
+  document.getElementById("list-findings").innerHTML = visiblesAside.length
+    ? visiblesAside.join("")
     : `<li class="is-ok">${SVG_IC.ok}<span class="item-title">${escHtml(t("findingsEmpty"))}</span><strong>OK</strong></li>`;
+  const btnMore = document.getElementById("btn-more-findings");
+  if (btnMore) {
+    btnMore.classList.toggle("hidden", extrasCount <= 0);
+    if (extrasCount > 0) {
+      btnMore.textContent = state.mostrarTodosHallazgos
+        ? t("lessFindings")
+        : t("moreFindingsTpl").replace("{n}", String(extrasCount));
+    }
+  }
 
   // Columna derecha: Sin declarar (cámara, material boquilla si falta)
   const filasMissing = [];

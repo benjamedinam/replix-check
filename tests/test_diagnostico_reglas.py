@@ -130,6 +130,7 @@ class TestReglasDiagnostico(unittest.TestCase):
         tel = {
             "disponible": True,
             "duracion_activa_s": 401.0,
+            "muestras_validas_boquilla": 40,
             "tuvo_pausa": False,
             "boquilla_cuerpo_min_c": 259.2,
             "boquilla_cuerpo_max_c": 260.3,
@@ -298,7 +299,8 @@ class TestReglasDiagnostico(unittest.TestCase):
 
     def test_ritmo_estimacion_alta_en_fusion_y_pausa(self):
         an = _analisis_base(duracion_planeada_s=1445)
-        tel = dict(disponible=True, duracion_activa_s=744, capa_max_vista=40, boquilla_cuerpo_min_c=259,
+        tel = dict(disponible=True, duracion_activa_s=744, muestras_validas_boquilla=40,
+                   capa_max_vista=40, boquilla_cuerpo_min_c=259,
                    boquilla_cuerpo_max_c=261, boquilla_desvio_p95_c=1)
         res = diagnosticar(an, telemetria=tel, medicion={"altura_mm": 9.7})
         self.assertEqual(res["componentes"]["ritmo"]["valor"], "744 s vs 1445 s est.")
@@ -451,7 +453,8 @@ class TestReglasDiagnostico(unittest.TestCase):
         res = diagnosticar(ana)
         av = next(a for a in res["semaforo_prevuelo"]["avisos"] if a["codigo"] == "TRASLADO_BAJO_POR_OBJETO")
         self.assertIn("-0.60 mm", av["titulo"])
-        self.assertIn("colisiona (-0.60 mm)", av["detalle"])
+        self.assertIn("posible interferencia (-0.60 mm)", av["detalle"])
+        self.assertIn("+1.60 mm", av["detalle"])
 
     def test_v021_colision_al_final_y_arcos_viaje_g2_g3_y_huecos_termicos_y_csv_aislado(self):
         from replix_check.laminadores.traslados import ESTADO_RIESGO, ESTADO_SIN_RIESGO, revisar_traslados_por_objeto

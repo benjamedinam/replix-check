@@ -24,8 +24,10 @@ from replix_check import __version__
 from replix_check.diagnostico_cuello import diagnosticar
 from replix_check.imagenes_impresora import buscar_imagen_impresora
 from replix_check.laminadores.base import (
+    ErrorTamanoArchivo,
     extraer_colores_filamento,
     limpiar_texto_valor,
+    normalizar_material_boquilla,
     primer_numero,
     resolver_filamentos_usados,
     resolver_temperatura_cama,
@@ -53,6 +55,7 @@ _MAPA_BOQUILLA_ORCA = {
 }
 
 _MAX_BYTES_SUBIDA = 25 * 1024 * 1024  # 25 MB
+_MAX_B64_CHARS = ((_MAX_BYTES_SUBIDA + 2) // 3) * 4 + 1024
 
 _CACHE_IMAGENES: dict[str, dict[str, Any]] = {}
 _CACHE_IMG_LOCK = threading.Lock()
@@ -125,10 +128,14 @@ class _EstadoCompartido:
             img_resuelta = _obtener_imagen_cacheada(modelo_busq)
 
         with self._lock:
-            hw = dict(self.ultimo_hardware)
-            hw.update({k: v for k, v in hw_in.items() if v is not None})
+            # C02: no heredar boquilla/material/rangos de un perfil o archivo previo.
+            hw: dict[str, Any] = {k: v for k, v in hw_in.items() if v is not None}
             if img_resuelta is not None:
                 hw["imagen_impresora"] = img_resuelta
+            elif not hw.get("impresora") and self.ultimo_hardware.get("imagen_impresora") and not (analisis.get("meta") or {}).get("modelo_impresora_gcode"):
+                hw["imagen_impresora"] = self.ultimo_hardware["imagen_impresora"]
+            if "pipeline_activo" not in hw and self.ultimo_hardware.get("pipeline_activo") is not None:
+                hw["pipeline_activo"] = self.ultimo_hardware["pipeline_activo"]
             if (analisis.get("meta") or {}).get("colores_filamento"):
                 hw.pop("colores_filamento", None)
             if (analisis.get("meta") or {}).get("material_perfil"):
@@ -343,7 +350,7 @@ def construir_analisis_desde_preset(preset_info: dict[str, Any]) -> tuple[dict[s
     impresora = modelo_raw or "OrcaSlicer (perfil activo)"
 
     nozzle_raw = limpiar_texto_valor(ajustes.get("nozzle_type")).lower()
-    boq_mat = _MAPA_BOQUILLA_ORCA.get(nozzle_raw) or (nozzle_raw if nozzle_raw else None)
+    boq_mat = normalizar_material_boquilla(nozzle_raw) or _MAPA_BOQUILLA_ORCA.get(nozzle_raw) or (nozzle_raw if nozzle_raw else None)
 
     material, _ = resolver_filamentos_usados(ajustes.get("filament_type"), [])
     if not material and preset_info.get("nombres_filamentos"):
@@ -447,6 +454,8 @@ def manejar_mensaje_ui(
     if cmd == "cargar_gcode":
         nombre = str(mensaje.get("nombre") or "archivo.gcode")
         b64 = str(mensaje.get("b64") or "")
+        if len(b64) > _MAX_B64_CHARS:
+            return {"type": "estado", "texto": "Archivo G-code supera 25 MB"}
         try:
             crudo = base64.b64decode(b64, validate=False)
             if len(crudo) > _MAX_BYTES_SUBIDA:
@@ -454,23 +463,30 @@ def manejar_mensaje_ui(
             analisis = analizar_gcode_orca_bytes(crudo, nombre=nombre)
             preset = leer_preset_vivo_orca(host_orca)
             _, hw_vivo = construir_analisis_desde_preset(preset)
+            meta_gc = analisis.get("meta") or {}
+            # C02: pasar explícitamente hardware vivo junto al del G-code para detectar discrepancias sin ocultar bloqueos
             res, ver, fuente = _ESTADO.guardar_laminado(
                 analisis,
                 hardware={
-                    "impresora": hw_vivo.get("impresora"),
+                    "impresora": hw_vivo.get("impresora") if not meta_gc.get("modelo_impresora_gcode") else None,
                     "imagen_impresora": hw_vivo.get("imagen_impresora"),
+                    "boquilla_diametro_mm": hw_vivo.get("boquilla_diametro_mm"),
                     "boquilla_material": hw_vivo.get("boquilla_material"),
                     "pipeline_activo": hw_vivo.get("pipeline_activo"),
                 },
                 prefijo_fuente=f"G-code: {nombre}",
             )
             return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+        except ErrorTamanoArchivo as exc:
+            return {"type": "estado", "texto": str(exc)}
         except Exception as exc:
             return {"type": "estado", "texto": f"No se pudo leer G-code ({type(exc).__name__})"}
 
     if cmd == "cargar_csv":
         nombre = str(mensaje.get("nombre") or "telemetria.csv")
         b64 = str(mensaje.get("b64") or "")
+        if len(b64) > _MAX_B64_CHARS:
+            return {"type": "estado", "texto": "Archivo CSV supera 25 MB"}
         try:
             crudo = base64.b64decode(b64, validate=False)
             if len(crudo) > _MAX_BYTES_SUBIDA:
@@ -479,6 +495,8 @@ def manejar_mensaje_ui(
             preset = leer_preset_vivo_orca(host_orca)
             res, ver, fuente = _ESTADO.guardar_csv(tel, preset_respaldo=preset)
             return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+        except ErrorTamanoArchivo as exc:
+            return {"type": "estado", "texto": str(exc)}
         except Exception as exc:
             return {"type": "estado", "texto": f"No se pudo leer CSV ({type(exc).__name__})"}
 

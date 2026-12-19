@@ -10,11 +10,24 @@ sobre una pieza ya terminada (misma clase de choque reportada en OrcaSlicer #179
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from typing import Any
 
+from replix_check.laminadores.base import (
+    es_marcador_cambio_capa,
+    extraer_z_marcador,
+    resolver_ij_desde_r,
+)
+
+_RE_CMD_MOV_TR = re.compile(r"^G0*([0-3])(?=\s|[XYZEFIJR]|$)(.*)$", re.IGNORECASE)
+_RE_CMD_G92_TR = re.compile(r"^G0*92(?=\s|[XYZE]|$)(.*)$", re.IGNORECASE)
+_RE_PARAM_TR = re.compile(r"([XYZEFIJR])(-?\d*\.?\d+)", re.IGNORECASE)
+
 TAM_CELDA_MM: float = 2.0
 MARGEN_BORDE_CELDA_MM: float = 0.25
+RADIO_INTERFERENCIA_MM: float = 0.50
+MAX_SEGMENTOS_MAPA: int = 250_000
 UMBRAL_HOLGURA_MM: float = 1.0
 UMBRAL_BAJADA_Z_PIEZA_MM: float = 1.0
 VENTANA_CAMBIO_COLOR_LINEAS: int = 30
@@ -61,74 +74,122 @@ def _extraer_nombre_exclude_object(codigo: str) -> str | None:
     return None
 
 
-def _registrar_extrusion_en_mapa(
-    mapa_celdas: dict[tuple[int, int], tuple[float, str]],
+def _registrar_segmento_en_mapa(
+    segmentos: list[tuple[float, float, float, float, float, str]],
+    indice_celdas: dict[tuple[int, int], list[int]],
     x0: float,
     y0: float,
     x1: float,
     y1: float,
     z: float,
     pieza_id: str,
-) -> None:
+) -> bool:
+    """Registra un segmento 2D extruido en el índice espacial de celdas; False si alcanza el tope."""
+    if len(segmentos) >= MAX_SEGMENTOS_MAPA:
+        return False
+    idx = len(segmentos)
+    segmentos.append((x0, y0, x1, y1, z, pieza_id))
     dx = x1 - x0
     dy = y1 - y0
     if abs(dx) <= TAM_CELDA_MM and abs(dy) <= TAM_CELDA_MM:
         c0 = (int(math.floor(x0 / TAM_CELDA_MM)), int(math.floor(y0 / TAM_CELDA_MM)))
-        prev = mapa_celdas.get(c0)
-        if prev is None or z > prev[0]:
-            mapa_celdas[c0] = (z, pieza_id)
+        indice_celdas.setdefault(c0, []).append(idx)
         c1 = (int(math.floor(x1 / TAM_CELDA_MM)), int(math.floor(y1 / TAM_CELDA_MM)))
         if c1 != c0:
-            prev1 = mapa_celdas.get(c1)
-            if prev1 is None or z > prev1[0]:
-                mapa_celdas[c1] = (z, pieza_id)
-        return
+            indice_celdas.setdefault(c1, []).append(idx)
+        return True
 
     pasos = int(max(abs(dx), abs(dy)) / PASO_MUESTREO_EXTRUSION_MM) + 1
     inv = 1.0 / pasos
+    celdas_vistos: set[tuple[int, int]] = set()
     for i in range(pasos + 1):
         t = i * inv
         clave = (
             int(math.floor((x0 + dx * t) / TAM_CELDA_MM)),
             int(math.floor((y0 + dy * t) / TAM_CELDA_MM)),
         )
-        prev = mapa_celdas.get(clave)
-        if prev is None or z > prev[0]:
-            mapa_celdas[clave] = (z, pieza_id)
+        if clave not in celdas_vistos:
+            celdas_vistos.add(clave)
+            indice_celdas.setdefault(clave, []).append(idx)
+    return True
 
 
-def _resolver_ij_desde_r(
-    x0: float,
-    y0: float,
-    x1: float,
-    y1: float,
-    r_val: float,
-    horario: bool,
-) -> tuple[float, float] | None:
-    dx = x1 - x0
-    dy = y1 - y0
-    dist = math.hypot(dx, dy)
-    if dist <= 1e-6 or abs(r_val) <= 1e-6:
+def _dist_punto_a_seg_2d(
+    px: float,
+    py: float,
+    sx0: float,
+    sy0: float,
+    sx1: float,
+    sy1: float,
+) -> tuple[float, float]:
+    vx = sx1 - sx0
+    vy = sy1 - sy0
+    l2 = vx * vx + vy * vy
+    if l2 <= 1e-12:
+        return math.hypot(px - sx0, py - sy0), 0.0
+    t = ((px - sx0) * vx + (py - sy0) * vy) / l2
+    t = max(0.0, min(1.0, t))
+    proj_x = sx0 + t * vx
+    proj_y = sy0 + t * vy
+    return math.hypot(px - proj_x, py - proj_y), t
+
+
+def _min_holgura_seg_a_seg(
+    ax0: float,
+    ay0: float,
+    az0: float,
+    ax1: float,
+    ay1: float,
+    az1: float,
+    bx0: float,
+    by0: float,
+    bx1: float,
+    by1: float,
+    z_ext: float,
+    radio: float,
+) -> float | None:
+    """Devuelve la peor holgura Z si el traslado A pasa a <= `radio` (XY) de la extrusión B."""
+    if max(ax0, ax1) + radio < min(bx0, bx1) or min(ax0, ax1) - radio > max(bx0, bx1):
         return None
-    d2 = dist * 0.5
-    r_abs = abs(r_val)
-    if r_abs < d2 - 1e-4:
+    if max(ay0, ay1) + radio < min(by0, by1) or min(ay0, ay1) - radio > max(by0, by1):
         return None
-    h = math.sqrt(max(0.0, r_abs * r_abs - d2 * d2))
-    mx = (x0 + x1) * 0.5
-    my = (y0 + y1) * 0.5
-    nx = -dy / dist
-    ny = dx / dist
-    # G2 (CW) con R>0 usa centro a la derecha (-1); G3 (CCW) con R>0 usa izquierda (+1); R<0 invierte al arco mayor
-    lado_izq = (not horario) if r_val > 0 else horario
-    signo = 1.0 if lado_izq else -1.0
-    cx = mx + signo * h * nx
-    cy = my + signo * h * ny
-    return (cx - x0, cy - y0)
+
+    vx = ax1 - ax0
+    vy = ay1 - ay0
+    wx = bx1 - bx0
+    wy = by1 - by0
+    denom = vx * wy - vy * wx
+    if abs(denom) > 1e-12:
+        dx = bx0 - ax0
+        dy = by0 - ay0
+        t = (dx * wy - dy * wx) / denom
+        u = (dx * vy - dy * vx) / denom
+        if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
+            return (az0 + (az1 - az0) * t) - z_ext
+
+    pz_min: float | None = None
+    for qx, qy in ((bx0, by0), (bx1, by1)):
+        dist, t_a = _dist_punto_a_seg_2d(qx, qy, ax0, ay0, ax1, ay1)
+        if dist <= radio:
+            pz = az0 + (az1 - az0) * t_a
+            if pz_min is None or pz < pz_min:
+                pz_min = pz
+    for px, py, pz in ((ax0, ay0, az0), (ax1, ay1, az1)):
+        dist, _ = _dist_punto_a_seg_2d(px, py, bx0, by0, bx1, by1)
+        if dist <= radio:
+            if pz_min is None or pz < pz_min:
+                pz_min = pz
+    if pz_min is None:
+        return None
+    return pz_min - z_ext
+
+
+_resolver_ij_desde_r = resolver_ij_desde_r
 
 
 def _registrar_arco_en_mapa(
-    mapa_celdas: dict[tuple[int, int], tuple[float, str]],
+    segmentos: list[tuple[float, float, float, float, float, str]],
+    indice_celdas: dict[tuple[int, int], list[int]],
     x0: float,
     y0: float,
     x1: float,
@@ -138,13 +199,12 @@ def _registrar_arco_en_mapa(
     horario: bool,
     z: float,
     pieza_id: str,
-) -> None:
+) -> bool:
     cx = x0 + i_off
     cy = y0 + j_off
     r = math.hypot(i_off, j_off)
     if r <= 1e-6:
-        _registrar_extrusion_en_mapa(mapa_celdas, x0, y0, x1, y1, z, pieza_id)
-        return
+        return _registrar_segmento_en_mapa(segmentos, indice_celdas, x0, y0, x1, y1, z, pieza_id)
     a0 = math.atan2(y0 - cy, x0 - cx)
     a1 = math.atan2(y1 - cy, x1 - cx)
     if horario:
@@ -158,31 +218,34 @@ def _registrar_arco_en_mapa(
             barrido += 2.0 * math.pi
         signo = 1.0
     largo = r * barrido
-    pasos = max(4, min(256, int(math.ceil(largo / (TAM_CELDA_MM * 0.5)))))
-    for k in range(pasos + 1):
+    pasos = max(8, min(256, int(math.ceil(largo / (TAM_CELDA_MM * 0.5)))))
+    px_prev, py_prev = x0, y0
+    for k in range(1, pasos + 1):
         ang = a0 + signo * barrido * (k / pasos)
         px = cx + r * math.cos(ang)
         py = cy + r * math.sin(ang)
-        clave = (int(math.floor(px / TAM_CELDA_MM)), int(math.floor(py / TAM_CELDA_MM)))
-        prev = mapa_celdas.get(clave)
-        if prev is None or z > prev[0]:
-            mapa_celdas[clave] = (z, pieza_id)
+        if not _registrar_segmento_en_mapa(segmentos, indice_celdas, px_prev, py_prev, px, py, z, pieza_id):
+            return False
+        px_prev, py_prev = px, py
+    return True
 
 
 def _evaluar_traslados_entre_piezas(
     traslados_pendientes: list[
         tuple[int, int, float, float, float, float, float, float, float | None, bool, tuple[float, float, bool] | None]
     ],
-    mapa_celdas: dict[tuple[int, int], tuple[float, str]],
+    segmentos: list[tuple[float, float, float, float, float, str]],
+    indice_celdas: dict[tuple[int, int], list[int]],
     pos_ultima_extrusion: tuple[float, float] | None,
     salida: list[dict[str, Any]],
     pieza_ignorar: str | None = None,
     permitir_penetracion_propia: bool = False,
 ) -> None:
-    if not traslados_pendientes or not mapa_celdas:
+    if not traslados_pendientes or not indice_celdas:
         return
     ux = pos_ultima_extrusion[0] if pos_ultima_extrusion is not None else None
     uy = pos_ultima_extrusion[1] if pos_ultima_extrusion is not None else None
+    margen_busq = max(MARGEN_BORDE_CELDA_MM, RADIO_INTERFERENCIA_MM)
 
     for (linea, capa, x0, y0, z0, x1, y1, z1, vel_f, cambio_color, arco) in traslados_pendientes:
         dx = x1 - x0
@@ -201,7 +264,7 @@ def _evaluar_traslados_entre_piezas(
             continue
 
         dz = z1 - z0
-        puntos: list[tuple[float, float, float]] = []
+        tramos_viaje: list[tuple[float, float, float, float, float, float]] = []
         if arco is not None:
             i_off, j_off, horario = arco
             cx = x0 + i_off
@@ -221,43 +284,62 @@ def _evaluar_traslados_entre_piezas(
                         barrido += 2.0 * math.pi
                     signo = 1.0
                 largo = r * barrido
-                pasos = max(4, min(512, int(math.ceil(largo / PASO_MUESTREO_TRASLADO_MM))))
+                pasos = max(8, min(512, int(math.ceil(largo / PASO_MUESTREO_TRASLADO_MM))))
                 inv = 1.0 / pasos
-                for i in range(pasos + 1):
+                px_prev, py_prev, pz_prev = x0, y0, z0
+                for i in range(1, pasos + 1):
                     t = i * inv
                     ang = a0 + signo * barrido * t
-                    puntos.append((cx + r * math.cos(ang), cy + r * math.sin(ang), z0 + dz * t))
-        if not puntos:
+                    px = cx + r * math.cos(ang)
+                    py = cy + r * math.sin(ang)
+                    pz = z0 + dz * t
+                    tramos_viaje.append((px_prev, py_prev, pz_prev, px, py, pz))
+                    px_prev, py_prev, pz_prev = px, py, pz
+        if not tramos_viaje:
             if dist_xy <= 1e-6:
                 continue
-            pasos = max(1, int(math.ceil(dist_xy / PASO_MUESTREO_TRASLADO_MM)))
-            inv = 1.0 / pasos
-            for i in range(pasos + 1):
-                t = i * inv
-                puntos.append((x0 + dx * t, y0 + dy * t, z0 + dz * t))
+            tramos_viaje.append((x0, y0, z0, x1, y1, z1))
 
         peor_holgura: float | None = None
         pieza_peor: str | None = None
 
-        for (px, py, pz) in puntos:
-            cx0 = int(math.floor((px - MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
-            cx1 = int(math.floor((px + MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
-            cy0 = int(math.floor((py - MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
-            cy1 = int(math.floor((py + MARGEN_BORDE_CELDA_MM) / TAM_CELDA_MM))
-            for cx_idx in (cx0,) if cx0 == cx1 else (cx0, cx1):
-                for cy_idx in (cy0,) if cy0 == cy1 else (cy0, cy1):
-                    celda = mapa_celdas.get((cx_idx, cy_idx))
-                    if celda is None:
+        for (ax0, ay0, az0, ax1, ay1, az1) in tramos_viaje:
+            seg_dx = ax1 - ax0
+            seg_dy = ay1 - ay0
+            seg_len = math.hypot(seg_dx, seg_dy)
+            n_pasos = max(1, int(math.ceil(seg_len / PASO_MUESTREO_TRASLADO_MM)))
+            candidatos_idx: set[int] = set()
+            inv_n = 1.0 / n_pasos
+            for k in range(n_pasos + 1):
+                tk = k * inv_n
+                px = ax0 + seg_dx * tk
+                py = ay0 + seg_dy * tk
+                cx0 = int(math.floor((px - margen_busq) / TAM_CELDA_MM))
+                cx1 = int(math.floor((px + margen_busq) / TAM_CELDA_MM))
+                cy0 = int(math.floor((py - margen_busq) / TAM_CELDA_MM))
+                cy1 = int(math.floor((py + margen_busq) / TAM_CELDA_MM))
+                for cx_idx in (cx0,) if cx0 == cx1 else range(cx0, cx1 + 1):
+                    for cy_idx in (cy0,) if cy0 == cy1 else range(cy0, cy1 + 1):
+                        lista_idx = indice_celdas.get((cx_idx, cy_idx))
+                        if lista_idx:
+                            candidatos_idx.update(lista_idx)
+
+            for s_idx in candidatos_idx:
+                bx0, by0, bx1, by1, z_ext, pieza_celda = segmentos[s_idx]
+                holgura = _min_holgura_seg_a_seg(
+                    ax0, ay0, az0, ax1, ay1, az1,
+                    bx0, by0, bx1, by1, z_ext,
+                    RADIO_INTERFERENCIA_MM,
+                )
+                if holgura is None:
+                    continue
+                if pieza_ignorar is not None and pieza_celda == pieza_ignorar:
+                    if not (permitir_penetracion_propia and holgura < -0.05):
                         continue
-                    z_celda, pieza_celda = celda
-                    holgura = pz - z_celda
-                    if pieza_ignorar is not None and pieza_celda == pieza_ignorar:
-                        if not (permitir_penetracion_propia and holgura < -0.05):
-                            continue
-                    if holgura < UMBRAL_HOLGURA_MM:
-                        if peor_holgura is None or holgura < peor_holgura:
-                            peor_holgura = holgura
-                            pieza_peor = pieza_celda
+                if holgura < UMBRAL_HOLGURA_MM:
+                    if peor_holgura is None or holgura < peor_holgura:
+                        peor_holgura = holgura
+                        pieza_peor = pieza_celda
 
         if peor_holgura is not None:
             salida.append({
@@ -271,15 +353,19 @@ def _evaluar_traslados_entre_piezas(
 
 
 def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
-    """Analiza un G-code secuencial («by object») y detecta traslados bajos (< 1.0 mm) sobre piezas terminadas."""
+    """Analiza un G-code secuencial («by object») con verificación geométrica segmento-a-segmento."""
     secuencia: str | None = None
-    mapa_celdas: dict[tuple[int, int], tuple[float, str]] = {}
+    segmentos_extr: list[tuple[float, float, float, float, float, str]] = []
+    indice_celdas: dict[tuple[int, int], list[int]] = {}
+    cobertura_parcial = False
     traslados_riesgosos: list[dict[str, Any]] = []
     traslados_pendientes: list[
         tuple[int, int, float, float, float, float, float, float, float | None, bool, tuple[float, float, bool] | None]
     ] = []
 
     x_actual = y_actual = z_actual = e_actual = 0.0
+    # R02: mantener desplazamiento físico de cama para que G92 no oculte interferencias reales
+    offset_x = offset_y = offset_z = 0.0
     f_actual: float | None = None
     tiene_xy = False
     absoluto_xyz = True
@@ -304,7 +390,7 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
             continue
 
         if linea[0] == ";":
-            if linea.startswith(";LAYER_CHANGE"):
+            if es_marcador_cambio_capa(linea):
                 vio_capas = True
                 capa_actual += 1
                 continue
@@ -319,21 +405,16 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                     except ValueError:
                         pass
                 continue
-            if linea.startswith(";Z:"):
-                partes_z = linea[3:].strip().split(None, 1)
-                if partes_z:
-                    try:
-                        z_capa = float(partes_z[0])
-                        if (
-                            not usa_marcas_objeto
-                            and z_max_pieza_actual is not None
-                            and (z_max_pieza_actual - z_capa) > UMBRAL_BAJADA_Z_PIEZA_MM
-                        ):
-                            indice_pieza_z += 1
-                            pieza_actual = f"pieza_{indice_pieza_z}"
-                            z_max_pieza_actual = z_capa
-                    except ValueError:
-                        pass
+            z_capa = extraer_z_marcador(linea)
+            if z_capa is not None:
+                if (
+                    not usa_marcas_objeto
+                    and z_max_pieza_actual is not None
+                    and (z_max_pieza_actual - z_capa) > UMBRAL_BAJADA_Z_PIEZA_MM
+                ):
+                    indice_pieza_z += 1
+                    pieza_actual = f"pieza_{indice_pieza_z}"
+                    z_max_pieza_actual = z_capa
                 continue
             if linea.startswith(";WIPE_START"):
                 en_wipe = True
@@ -350,7 +431,8 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                     if sec is not None:
                         secuencia = sec
                         if secuencia == SECUENCIA_POR_CAPA:
-                            mapa_celdas.clear()
+                            segmentos_extr.clear()
+                            indice_celdas.clear()
                             traslados_pendientes.clear()
                             traslados_riesgosos.clear()
                 continue
@@ -384,28 +466,47 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
         if cmd == "M6211" or (len(cmd) >= 2 and cmd[0] == "T" and cmd[1:].isdigit()):
             ultima_linea_cambio_color = num_linea
             continue
-        if cmd == "G90":
+        if cmd in ("G90", "G090"):
             absoluto_xyz = True
             continue
-        if cmd == "G91":
+        if cmd in ("G91", "G091"):
             absoluto_xyz = False
             continue
-        if cmd == "M82":
+        if cmd in ("M82", "M082"):
             e_relativo = False
             continue
-        if cmd == "M83":
+        if cmd in ("M83", "M083"):
             e_relativo = True
             continue
-        if cmd == "G92":
-            for tok in tokens[1:]:
-                if len(tok) >= 2 and tok[0] in ("E", "e"):
-                    try:
-                        e_actual = float(tok[1:])
-                    except ValueError:
-                        pass
+        m_g92 = _RE_CMD_G92_TR.match(codigo)
+        if m_g92:
+            for letra_raw, val_s in _RE_PARAM_TR.findall(m_g92.group(1)):
+                letra = letra_raw.upper()
+                try:
+                    val = float(val_s)
+                except ValueError:
+                    continue
+                if letra == "E":
+                    e_actual = val
+                elif letra == "X":
+                    phys_x = x_actual + offset_x
+                    offset_x = phys_x - val
+                    x_actual = val
+                elif letra == "Y":
+                    phys_y = y_actual + offset_y
+                    offset_y = phys_y - val
+                    y_actual = val
+                elif letra == "Z":
+                    phys_z = z_actual + offset_z
+                    offset_z = phys_z - val
+                    z_actual = val
             continue
-        if cmd not in ("G0", "G1", "G2", "G3"):
+        m_mov = _RE_CMD_MOV_TR.match(codigo)
+        if not m_mov:
             continue
+        mov_code = m_mov.group(1)
+        cmd = f"G{mov_code}"
+        args_mov = m_mov.group(2)
 
         x_nuevo, y_nuevo, z_nuevo = x_actual, y_actual, z_actual
         i_off: float | None = None
@@ -414,35 +515,40 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
         e_valor: float | None = None
         cambio_xy = False
 
-        for tok in tokens[1:]:
-            if len(tok) < 2:
-                continue
-            letra = tok[0]
+        for letra_raw, val_s in _RE_PARAM_TR.findall(args_mov):
+            letra = letra_raw.upper()
             try:
-                val = float(tok[1:])
+                val = float(val_s)
             except ValueError:
                 continue
-            if letra in ("X", "x"):
+            if letra == "X":
                 x_nuevo = val if absoluto_xyz else (x_actual + val)
                 cambio_xy = True
-            elif letra in ("Y", "y"):
+            elif letra == "Y":
                 y_nuevo = val if absoluto_xyz else (y_actual + val)
                 cambio_xy = True
-            elif letra in ("Z", "z"):
+            elif letra == "Z":
                 z_nuevo = val if absoluto_xyz else (z_actual + val)
-            elif letra in ("I", "i"):
+            elif letra == "I":
                 i_off = val
-            elif letra in ("J", "j"):
+            elif letra == "J":
                 j_off = val
-            elif letra in ("R", "r"):
+            elif letra == "R":
                 r_arco = val
-            elif letra in ("E", "e"):
+            elif letra == "E":
                 e_valor = val
-            elif letra in ("F", "f"):
+            elif letra == "F":
                 f_actual = val
 
+        px_act = x_actual + offset_x
+        py_act = y_actual + offset_y
+        pz_act = z_actual + offset_z
+        px_nue = x_nuevo + offset_x
+        py_nue = y_nuevo + offset_y
+        pz_nue = z_nuevo + offset_z
+
         if cmd in ("G2", "G3") and i_off is None and j_off is None and r_arco is not None and tiene_xy:
-            ij_res = _resolver_ij_desde_r(x_actual, y_actual, x_nuevo, y_nuevo, r_arco, cmd == "G2")
+            ij_res = resolver_ij_desde_r(px_act, py_act, px_nue, py_nue, r_arco, cmd == "G2")
             if ij_res is not None:
                 i_off, j_off = ij_res
 
@@ -463,46 +569,52 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - z_nuevo) > UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (z_max_pieza_actual - pz_nue) > UMBRAL_BAJADA_Z_PIEZA_MM
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
-                    z_max_pieza_actual = z_nuevo
+                    z_max_pieza_actual = pz_nue
                 if pieza_origen is not None and pieza_actual != pieza_origen:
                     _evaluar_traslados_entre_piezas(
-                        traslados_pendientes, mapa_celdas, pos_ultima_extrusion, traslados_riesgosos
+                        traslados_pendientes, segmentos_extr, indice_celdas, pos_ultima_extrusion, traslados_riesgosos
                     )
                 elif len(piezas_vistas) >= 2 and traslados_pendientes:
                     _evaluar_traslados_entre_piezas(
                         traslados_pendientes,
-                        mapa_celdas,
+                        segmentos_extr,
+                        indice_celdas,
                         pos_ultima_extrusion,
                         traslados_riesgosos,
                         pieza_ignorar=pieza_actual,
                     )
                 traslados_pendientes.clear()
-                x_ini = x_actual if tiene_xy else x_nuevo
-                y_ini = y_actual if tiene_xy else y_nuevo
+                x_ini = px_act if tiene_xy else px_nue
+                y_ini = py_act if tiene_xy else py_nue
                 if es_arco:
-                    _registrar_arco_en_mapa(
-                        mapa_celdas,
+                    if not _registrar_arco_en_mapa(
+                        segmentos_extr,
+                        indice_celdas,
                         x_ini,
                         y_ini,
-                        x_nuevo,
-                        y_nuevo,
+                        px_nue,
+                        py_nue,
                         i_off or 0.0,
                         j_off or 0.0,
                         cmd == "G2",
-                        z_nuevo,
+                        pz_nue,
                         pieza_actual,
-                    )
+                    ):
+                        cobertura_parcial = True
                 else:
-                    _registrar_extrusion_en_mapa(mapa_celdas, x_ini, y_ini, x_nuevo, y_nuevo, z_nuevo, pieza_actual)
-                if z_max_pieza_actual is None or z_nuevo > z_max_pieza_actual:
-                    z_max_pieza_actual = z_nuevo
+                    if not _registrar_segmento_en_mapa(
+                        segmentos_extr, indice_celdas, x_ini, y_ini, px_nue, py_nue, pz_nue, pieza_actual
+                    ):
+                        cobertura_parcial = True
+                if z_max_pieza_actual is None or pz_nue > z_max_pieza_actual:
+                    z_max_pieza_actual = pz_nue
                 piezas_vistas.add(pieza_actual)
                 pieza_origen = pieza_actual
-                pos_ultima_extrusion = (x_nuevo, y_nuevo)
+                pos_ultima_extrusion = (px_nue, py_nue)
         else:
             es_arco_viaje = cmd in ("G2", "G3") and (i_off is not None or j_off is not None)
             if vio_capas and (cambio_xy or es_arco_viaje) and tiene_xy and not en_wipe and pieza_origen is not None:
@@ -512,8 +624,8 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                 )
                 arco_info = (i_off or 0.0, j_off or 0.0, cmd == "G2") if es_arco_viaje else None
                 traslados_pendientes.append((
-                    num_linea, capa_actual, x_actual, y_actual, z_actual,
-                    x_nuevo, y_nuevo, z_nuevo, f_actual, hubo_cambio_color, arco_info,
+                    num_linea, capa_actual, px_act, py_act, pz_act,
+                    px_nue, py_nue, pz_nue, f_actual, hubo_cambio_color, arco_info,
                 ))
 
         x_actual, y_actual, z_actual = x_nuevo, y_nuevo, z_nuevo
@@ -521,13 +633,14 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
             tiene_xy = True
 
     if secuencia == SECUENCIA_POR_CAPA:
-        return {"secuencia": SECUENCIA_POR_CAPA, "traslados_riesgosos": [], "peor_holgura_mm": None, "estado": ESTADO_SIN_RIESGO}
+        return {"secuencia": SECUENCIA_POR_CAPA, "traslados_riesgosos": [], "peor_holgura_mm": None, "z_hop_adicional_mm": None, "estado": ESTADO_SIN_RIESGO}
     if not vio_capas:
-        return {"secuencia": secuencia, "traslados_riesgosos": [], "peor_holgura_mm": None, "estado": ESTADO_NO_EVALUABLE}
+        return {"secuencia": secuencia, "traslados_riesgosos": [], "peor_holgura_mm": None, "z_hop_adicional_mm": None, "estado": ESTADO_NO_EVALUABLE}
     if traslados_pendientes and piezas_vistas:
         _evaluar_traslados_entre_piezas(
             traslados_pendientes,
-            mapa_celdas,
+            segmentos_extr,
+            indice_celdas,
             pos_ultima_extrusion,
             traslados_riesgosos,
             pieza_ignorar=pieza_actual,
@@ -536,5 +649,20 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
         traslados_pendientes.clear()
     if traslados_riesgosos:
         peor = min(t["holgura_mm"] for t in traslados_riesgosos)
-        return {"secuencia": secuencia, "traslados_riesgosos": traslados_riesgosos, "peor_holgura_mm": round(peor, 3), "estado": ESTADO_RIESGO}
-    return {"secuencia": secuencia, "traslados_riesgosos": [], "peor_holgura_mm": None, "estado": ESTADO_SIN_RIESGO}
+        z_hop_adic = round((abs(peor) + UMBRAL_HOLGURA_MM) if peor < 0.0 else (UMBRAL_HOLGURA_MM - peor), 2)
+        return {
+            "secuencia": secuencia,
+            "traslados_riesgosos": traslados_riesgosos,
+            "peor_holgura_mm": round(peor, 3),
+            "z_hop_adicional_mm": z_hop_adic,
+            "cobertura_parcial": cobertura_parcial,
+            "estado": ESTADO_RIESGO,
+        }
+    return {
+        "secuencia": secuencia,
+        "traslados_riesgosos": [],
+        "peor_holgura_mm": None,
+        "z_hop_adicional_mm": None,
+        "cobertura_parcial": cobertura_parcial,
+        "estado": ESTADO_NO_EVALUABLE if cobertura_parcial else ESTADO_SIN_RIESGO,
+    }

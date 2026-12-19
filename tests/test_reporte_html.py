@@ -188,10 +188,60 @@ class TestReporteHtml(unittest.TestCase):
         self.assertIn('id="pct-margin"', html)
         self.assertIn('id="sec-telemetry"', html)
         self.assertIn('match(/(-?[\\d.]+)\\s*mm/)', html)
-        self.assertIn('mm collision', html)
+        self.assertIn('mm interference', html)
         self.assertNotIn("Zero fabricated data", html)
         self.assertNotIn("Honest mechanical limit", html)
         self.assertNotIn("deterministic physics", html)
+
+    def test_v03_altura_margen_demos_offline_y_cero_emojis(self):
+        res = self._resultado_minimo()
+        html = generar_reporte_html(res, tema_inicial="macos27-dark")
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        for token in (
+            'id="height-num"',
+            'id="height-clear"',
+            'id="margin-triangle"',
+            'id="sec-height-report"',
+            'id="demo-bar"',
+            'id="b-demo"',
+            'const DEMOS_TALLER =',
+            'function inspeccionarAlturaLocal(',
+            'function margenActual(',
+            'function abrirDemo(',
+            'function salirDemo(',
+            "¿Falló a una altura?",
+            "Inspect height (mm)",
+            "Convención editable",
+            "Editable convention",
+            "Ver recreación del taller",
+            "Try workshop demo",
+            "by_object_14_4",
+            "asa_max_flow_csv",
+        ):
+            self.assertIn(token, html)
+        # Cero emojis en esqueleto HTML estático
+        parte_html = html.split("<script>", 1)[0]
+        for emoji in ("🔍", "📊", "🔥", "⚙️", "📄", "🎨", "📖", "🚀", "✅", "⚠️", "🔴", "🟡", "🟢", "🧪", "💡"):
+            self.assertNotIn(emoji, parte_html)
+
+    def test_regresiones_visuales_en_y_separacion_etiquetas_html(self):
+        res = self._resultado_minimo()
+        html = generar_reporte_html(res, tema_inicial="macos27-light")
+        self.assertIn("max-height: clamp(135px, 28vh, 235px); overflow-y: auto;", html)
+        self.assertIn("const limLeft = pkXNum > 62;", html)
+        self.assertIn("const limCercaY = lim > 0 && Math.abs(pkYNum - yLimPct) < 14;", html)
+        self.assertIn("btn-more-findings", html)
+        self.assertIn("selectInspectObj(", html)
+        self.assertIn("sanitizarTextoComunidad(", html)
+        self.assertNotIn("NOT_MEASURABLE", html)
+        i18n_bloque = html.split("const I18N = {", 1)[1].split("const PORCENTAJE_TOPE", 1)[0]
+        self.assertNotIn("NO_EVALUABLE", i18n_bloque)
+        self.assertNotIn("NOT_MEASURABLE", i18n_bloque)
+        self.assertIn("Enclosed CoreXY (demo)", html)
+        self.assertIn("Attach a real CSV to measure heater stability.", html)
+        self.assertNotIn("200);", html.split("function renderPlotThermal(", 1)[1].split("function renderPlotSteps(", 1)[0])
+        self.assertIn('const txt = `filament_max_volumetric_speed = ${valFlujo}`;', html)
 
 
 if __name__ == "__main__":

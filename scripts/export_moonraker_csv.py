@@ -4,6 +4,12 @@
 Polls a local Moonraker instance over HTTP using only the Python standard library
 and writes a CSV file compatible with Replix Check (`Options -> Attach print CSV`).
 
+Live polling records the full print from start to finish (including
+`virtual_sdcard.file_position` for byte-exact G-code layer alignment), without
+being limited to Moonraker's default ~20 min `/server/temperature_store` buffer.
+Note: network drops, starting late, or overlapping print sessions can still
+leave gaps or mix samples if the logger is interrupted or not restarted per job.
+
 This script is completely separate from the OrcaSlicer plugin (the plugin itself
 has zero network calls and stays 100% offline).
 
@@ -34,6 +40,7 @@ CSV_HEADERS = (
     "Chamber_Real",
     "Current_Layer",
     "Progress",
+    "File_Position",
 )
 
 
@@ -67,6 +74,13 @@ def _extract_row(status: dict, chamber_sensor: str | None) -> list[str]:
     prog_pct = f"{float(prog) * 100.0:.1f}" if prog is not None else ""
     layer = info.get("current_layer")
     ch_temp = ch.get("temperature")
+    file_pos = vsd.get("file_position")
+    file_pos_txt = ""
+    if file_pos is not None and not isinstance(file_pos, bool):
+        try:
+            file_pos_txt = str(int(file_pos))
+        except (TypeError, ValueError):
+            file_pos_txt = ""
 
     def _f(val) -> str:
         return f"{float(val):.2f}" if val is not None else ""
@@ -81,6 +95,7 @@ def _extract_row(status: dict, chamber_sensor: str | None) -> list[str]:
         _f(ch_temp),
         str(int(layer)) if layer is not None else "",
         prog_pct,
+        file_pos_txt,
     ]
 
 
@@ -93,7 +108,13 @@ def _normalizar_base_url(host: str, port: int) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Record Klipper/Moonraker print telemetry to a Replix Check CSV.")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Record Klipper/Moonraker print telemetry to a Replix Check CSV. "
+            "Live polling saves the complete print (including File_Position for G-code layer alignment) "
+            "instead of relying on Moonraker's default ~20 min /server/temperature_store buffer."
+        ),
+    )
     parser.add_argument("--host", required=True, help="Moonraker host or URL (e.g. 192.168.1.50 or http://voron.local:7125)")
     parser.add_argument("--port", type=int, default=7125, help="Moonraker port when --host has no scheme/port (default: 7125)")
     parser.add_argument("--interval", type=float, default=2.0, help="Polling interval in seconds (default: 2.0)")
