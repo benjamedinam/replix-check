@@ -2,6 +2,23 @@
 
 All notable changes to **Replix Check** are documented in this file.
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **Docked Quick Panel (`panel_dock.py`, `UiDockPanel` ~310 px):** Opens automatically inside OrcaSlicer (`on_load`) alongside Preview/Prepare with a clean 2-level workflow:
+  - **Live Profile state (before slicing):** Displays active printer, filament colors, nozzle diameter/material, layer height, flow cap, nozzle/bed targets, and 1-click actions (`Open full diagnostics`, `Open G-code`, `Z height`).
+  - **Live G-code verdict (`Review` / `Warning` / `Ready`):** Shows the top 2 physical findings with SVG hero graphics (X-Z collision preview, fan, temperature, or flow gauge), a 2×2 real metrics grid (`Peak flow`, `Height · Layers`, `Nozzle / Bed`, `Time · Mode`), and direct jumps into Level 2 (`Z height` or `View chart & details`).
+  - **In-RAM slice-to-slice diff:** When you fix a conflict and re-slice/export, shows concrete progress (e.g., `2→0 crossings`).
+  - **Non-spam native notifications:** Deduplicated OrcaSlicer toast on real risks only (zero notifications when green; graceful fallback to a standard window on OrcaSlicer 2.5.0 without `create_dock_panel`).
+- **X-Z Elevation & Layer 1 X-Y Trajectory Diagrams (`laminadores/orca.py`, `reporte_html.py`):** Visualizes finished objects, magnified X-Z collision paths with signed clearance badges (e.g., `-1.60 mm`), Layer 1 X-Y bed footprint, height-to-base ratio (`H/base`), and a dedicated **Extrusion time per layer (`s`)** sub-view.
+- **Exact OrcaSlicer Setting Paths (`diagnostico_cuello.py`):** Actionable card (`What to check in OrcaSlicer`) pointing to verified OrcaSlicer UI paths in both English and Spanish (e.g., `Process › Others › Special mode`, `Filament › Cooling` / `Refrigeración`) with concrete `From → To` hints and a visible `v0.4.0` version badge in both panels.
+
+### Fixed & Hardened
+- **Guaranteed `Low risk` without permission popups:** Kept automatic G-code inspection strictly inside the official `psGCodePostProcess` slicing pipeline hook (export/send) plus in-memory `Open G-code`, with zero `threading.Thread`, zero `%TEMP%` scanning, and zero disk reads outside the hook. Invalidates stale reports automatically when switching plates, cancelling, or slicing without the hook enabled.
+- **Sequential (`by object`) geometry & collision hardening (`laminadores/traslados.py`, `laminadores/orca.py`):** Detects pure vertical Z descents, short sequential objects (`>= 0.15 mm` Z drop without `; printing object` labels), `G2`/`G3` arc bounding boxes, and nearly-parallel diagonal travels that cross high early and collide at the endpoint.
+- **Multi-slot flow honesty (`laminadores/base.py`, `diagnostico_cuello.py`, `reporte_html.py`):** Resolves `filament_max_volumetric_speed` strictly from active slots with positive limits (`> 0`), never borrows slot 1's cap for an uncapped slot 2, never emits `0.0` as a profile limit, flags uncapped active slots explicitly, and keeps Level 1 Dock and Level 2 Margin Triangle 100 % consistent (`Not comparable`).
+- **HTML/JS injection & state hardening (`panel_dock.py`, `reporte_html.py`, `plugin_orca.py`):** Switched template substitution to single-pass `re.sub` (preventing token injection from filenames/metadata), escaped `<!--` in inline JSON, serialized post-slice state updates atomically with plate selection, and aligned Dock status when only optional chamber temperature is unset (`Ready` unless `print_sequence` or real risks are flagged).
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

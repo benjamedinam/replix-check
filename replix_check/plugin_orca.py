@@ -15,7 +15,7 @@ Diseño 100 % libre de popups de permisos (`Low risk` en OrcaCloud):
 from __future__ import annotations
 
 import base64
-import queue
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,7 @@ from replix_check.laminadores.base import (
     resolver_temperatura_cama,
 )
 from replix_check.laminadores.orca import analizar_gcode_orca, analizar_gcode_orca_bytes
+from replix_check.panel_dock import generar_html_dock
 from replix_check.reporte_html import generar_reporte_html
 from replix_check.telemetria_csv import leer_telemetria_csv_bytes
 
@@ -86,6 +87,80 @@ def _formatear_duracion_corta(seg: float | None) -> str:
     if m > 0:
         return f"{m}m {s}s"
     return f"{s}s"
+
+
+def _stem_archivo(nombre: Any) -> str:
+    s = str(nombre or "").strip().lower()
+    if s.endswith(".gz"):
+        s = s[:-3]
+    for ext in (".gcode", ".gco", ".bgcode"):
+        if s.endswith(ext):
+            s = s[: -len(ext)]
+            break
+    return s
+
+
+def calcular_diff_laminados(
+    prev_res: dict[str, Any] | None,
+    nuevo_res: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Compara en RAM dos laminados comparables de la misma sesión (cero escritura a disco)."""
+    if not prev_res or not nuevo_res:
+        return None
+    ctx_p = prev_res.get("contexto") or {}
+    ctx_n = nuevo_res.get("contexto") or {}
+    if ctx_p.get("solo_perfil") or ctx_n.get("solo_perfil"):
+        return None
+    sha_p, sha_n = ctx_p.get("sha256_16"), ctx_n.get("sha256_16")
+    if not sha_p or not sha_n or sha_p == sha_n:
+        return None
+    if not ctx_p.get("total_capas") or not ctx_n.get("total_capas"):
+        return None
+
+    gp = prev_res.get("geometria_trayectorias") or {}
+    gn = nuevo_res.get("geometria_trayectorias") or {}
+    if gp.get("cobertura_parcial") or gn.get("cobertura_parcial"):
+        return None
+
+    stem_p = _stem_archivo(ctx_p.get("archivo_gcode"))
+    stem_n = _stem_archivo(ctx_n.get("archivo_gcode"))
+    mismo_nombre = bool(stem_p and stem_n and stem_p == stem_n)
+    if not mismo_nombre:
+        return None
+
+    cruces_p = int(gp.get("total_cruces") if gp.get("total_cruces") is not None else len(gp.get("cruces") or []))
+    cruces_n = int(gn.get("total_cruces") if gn.get("total_cruces") is not None else len(gn.get("cruces") or []))
+    pico_p = (prev_res.get("grafica_flujo_capas") or {}).get("pico_max_mm3s")
+    pico_n = (nuevo_res.get("grafica_flujo_capas") or {}).get("pico_max_mm3s")
+    dur_p = ctx_p.get("duracion_planeada_s")
+    dur_n = ctx_n.get("duracion_planeada_s")
+
+    partes_es: list[str] = []
+    partes_en: list[str] = []
+    if cruces_p != cruces_n:
+        partes_es.append(f"{cruces_p}→{cruces_n} cruces")
+        partes_en.append(f"{cruces_p}→{cruces_n} crossings")
+    if pico_p is not None and pico_n is not None and abs(float(pico_n) - float(pico_p)) >= 0.3:
+        dp = round(float(pico_n) - float(pico_p), 1)
+        sig = "+" if dp > 0 else ""
+        partes_es.append(f"pico {sig}{dp:.1f} mm³/s")
+        partes_en.append(f"peak {sig}{dp:.1f} mm³/s")
+    if dur_p and dur_n and abs(float(dur_n) - float(dur_p)) >= 60.0:
+        dm = int(round((float(dur_n) - float(dur_p)) / 60.0))
+        sig = "+" if dm > 0 else ""
+        partes_es.append(f"{sig}{dm} min")
+        partes_en.append(f"{sig}{dm} min")
+
+    if not partes_es:
+        return None
+    return {
+        "disponible": True,
+        "cruces_antes": cruces_p,
+        "cruces_ahora": cruces_n,
+        "pico_delta_mm3s": round(float(pico_n) - float(pico_p), 2) if (pico_p is not None and pico_n is not None) else None,
+        "texto_es": "vs. anterior: " + " · ".join(partes_es[:2]),
+        "texto_en": "vs. previous: " + " · ".join(partes_en[:2]),
+    }
 
 
 class _EstadoCompartido:
@@ -144,7 +219,11 @@ class _EstadoCompartido:
             sha_nuevo = (analisis.get("meta") or {}).get("sha256_16")
             if sha_prev is None or sha_nuevo is None or sha_prev != sha_nuevo:
                 self.ultima_telemetria = None
+            res_anterior = self.ultimo_resultado
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
+            diff_ant = calcular_diff_laminados(res_anterior, res)
+            if diff_ant is not None and isinstance(res.get("resumen_tarjetita"), dict):
+                res["resumen_tarjetita"]["diff_anterior"] = diff_ant
             self.ultimo_analisis = analisis
             self.ultimo_hardware = hw
             self.ultimo_resultado = res
@@ -198,6 +277,400 @@ class _EstadoCompartido:
 
 
 _ESTADO = _EstadoCompartido()
+
+
+class _GestorDockOrca:
+    """Coordina el panel rápido acoplable (296 px), la ventana de detalles y las notificaciones 3D."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.panel_dock: Any = None
+        self.ventana_detalles: Any = None
+        self.cerrado_por_usuario: bool = False
+        self.ultima_notif_clave: tuple[str, str, str] | None = None
+        self.foco_pendiente: str | None = None
+        self.laminando: bool = False
+        self.generacion_laminado: int = 0
+        self.generacion_analizada: int = -1
+        self.pendiente_publicar_ui: bool = False
+        self.sha_ultimo_slice: str = ""
+        self.hw_vivo_cache: dict[str, Any] = {}
+        self.aviso_estado_dock: str | None = None
+
+    def reiniciar(self) -> None:
+        with self._lock:
+            self.panel_dock = None
+            self.ventana_detalles = None
+            self.cerrado_por_usuario = False
+            self.ultima_notif_clave = None
+            self.foco_pendiente = None
+            self.laminando = False
+            self.generacion_laminado = 0
+            self.generacion_analizada = -1
+            self.pendiente_publicar_ui = False
+            self.sha_ultimo_slice = ""
+            self.hw_vivo_cache = {}
+            self.aviso_estado_dock = None
+
+    def actualizar_hw_vivo(self, preset: dict[str, Any]) -> None:
+        if not preset or not (preset.get("ajustes") or preset.get("nombre_impresora")):
+            return
+        try:
+            _, hw = construir_analisis_desde_preset(preset)
+            with self._lock:
+                self.hw_vivo_cache = dict(hw)
+        except Exception:
+            pass
+
+    def obtener_hw_vivo_cache(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self.hw_vivo_cache)
+
+    def marcar_slice_analizado(self, sha16: str = "", generacion: int | None = None) -> bool:
+        with self._lock:
+            if generacion is not None and generacion != self.generacion_laminado:
+                return False
+            self.generacion_analizada = self.generacion_laminado
+            self.pendiente_publicar_ui = True
+            self.aviso_estado_dock = None
+            if sha16:
+                self.sha_ultimo_slice = sha16
+            return True
+
+    def cerrar_todo(self) -> None:
+        with self._lock:
+            p_dock = self.panel_dock
+            w_det = self.ventana_detalles
+            self.panel_dock = None
+            self.ventana_detalles = None
+        for obj in (p_dock, w_det):
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+    def _ui_de(self, host_orca: Any | None) -> Any:
+        modulo = host_orca if host_orca is not None else orca
+        host = getattr(modulo, "host", None)
+        return getattr(host, "ui", None)
+
+    def soporta_dock(self, host_orca: Any | None = None) -> bool:
+        ui = self._ui_de(host_orca)
+        return callable(getattr(ui, "create_dock_panel", None))
+
+    def dock_abierto(self) -> bool:
+        with self._lock:
+            p = self.panel_dock
+        if p is None:
+            return False
+        try:
+            return bool(p.is_open())
+        except Exception:
+            return False
+
+    def abrir_dock(self, host_orca: Any | None = None, forzar: bool = True) -> bool:
+        ui = self._ui_de(host_orca)
+        if ui is None:
+            return False
+        create_dock = getattr(ui, "create_dock_panel", None)
+        if not callable(create_dock):
+            return self.abrir_ventana_detalles(host_orca)
+
+        res, ver, fuente = _ESTADO.obtener_actual()
+        if res is None:
+            preset = leer_preset_vivo_orca(host_orca)
+            if preset:
+                self.actualizar_hw_vivo(preset)
+                res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            else:
+                an_v, hw_v = construir_analisis_desde_preset({})
+                res = diagnosticar(an_v, hardware=hw_v)
+                ver, fuente = 0, "Perfil en espera"
+
+        with self._lock:
+            if not forzar and self.cerrado_por_usuario:
+                return False
+            p_prev = self.panel_dock
+
+        if p_prev is not None:
+            try:
+                if p_prev.is_open():
+                    if hasattr(p_prev, "show"):
+                        p_prev.show()
+                    p_prev.post({"type": "datos", "datos": res, "version": ver, "fuente": fuente})
+                    return True
+            except Exception:
+                pass
+
+        html_dock = generar_html_dock(res, tema_inicial="dark", idioma_inicial="es")
+
+        def _al_mensaje_dock(data: Any) -> None:
+            resp = manejar_mensaje_ui(_normalizar_mensaje_ui(data), host_orca=host_orca)
+            with self._lock:
+                panel_act = self.panel_dock
+            if resp is not None and panel_act is not None:
+                try:
+                    if panel_act.is_open():
+                        panel_act.post(resp)
+                except Exception:
+                    pass
+
+        def _al_cerrar_dock() -> None:
+            with self._lock:
+                self.panel_dock = None
+                self.cerrado_por_usuario = True
+
+        try:
+            panel = create_dock(
+                title=PLUGIN_NAME,
+                html=html_dock,
+                width=310,
+                height=470,
+                dock="right",
+                on_message=_al_mensaje_dock,
+                on_close=_al_cerrar_dock,
+            )
+            with self._lock:
+                self.panel_dock = panel
+                self.cerrado_por_usuario = False
+            return True
+        except Exception:
+            return False
+
+    def abrir_ventana_detalles(self, host_orca: Any | None = None, foco: str | None = None) -> bool:
+        ui = self._ui_de(host_orca)
+        create_win = getattr(ui, "create_window", None)
+        if not callable(create_win):
+            return False
+
+        res, ver, fuente = _ESTADO.obtener_actual()
+        if res is None:
+            preset = leer_preset_vivo_orca(host_orca)
+            if preset:
+                self.actualizar_hw_vivo(preset)
+                res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            else:
+                an_v, hw_v = construir_analisis_desde_preset({})
+                res = diagnosticar(an_v, hardware=hw_v)
+                ver, fuente = 0, "Perfil en espera"
+
+        with self._lock:
+            self.foco_pendiente = foco
+            win_prev = self.ventana_detalles
+
+        if win_prev is not None:
+            try:
+                if win_prev.is_open():
+                    if hasattr(win_prev, "show"):
+                        win_prev.show()
+                    win_prev.post({"type": "datos", "datos": res, "version": ver, "fuente": fuente, "foco": foco})
+                    return True
+            except Exception:
+                pass
+
+        html_full = generar_reporte_html(res, tema_inicial="macos27-dark")
+
+        def _al_mensaje_win(data: Any) -> None:
+            msg_norm = _normalizar_mensaje_ui(data)
+            resp = manejar_mensaje_ui(msg_norm, host_orca=host_orca)
+            if resp is not None and msg_norm.get("cmd") == "init":
+                with self._lock:
+                    fp = self.foco_pendiente
+                    self.foco_pendiente = None
+                if fp:
+                    resp = dict(resp, foco=fp)
+            with self._lock:
+                w_act = self.ventana_detalles
+            if resp is not None and w_act is not None:
+                try:
+                    if w_act.is_open():
+                        w_act.post(resp)
+                except Exception:
+                    pass
+
+        def _al_cerrar_win() -> None:
+            with self._lock:
+                self.ventana_detalles = None
+
+        try:
+            win = create_win(
+                title=f"{PLUGIN_NAME} v{PLUGIN_VERSION}",
+                html=html_full,
+                width=1220,
+                height=760,
+                on_message=_al_mensaje_win,
+                on_close=_al_cerrar_win,
+            )
+            with self._lock:
+                self.ventana_detalles = win
+            return True
+        except Exception:
+            return False
+
+    def _invalidar_a_perfil(self, host_orca: Any | None, aviso: str | None = None) -> None:
+        """Limpia SIEMPRE el laminado previo al cambiar placa/proyecto o cancelar (incluso sin preset disponible)."""
+        with self._lock:
+            self.generacion_laminado += 1
+            self.pendiente_publicar_ui = False
+        try:
+            preset = leer_preset_vivo_orca(host_orca)
+        except Exception:
+            preset = {}
+        if preset:
+            self.actualizar_hw_vivo(preset)
+        res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset or {})
+        self._postear_en_paneles({"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": False})
+        if aviso:
+            self._postear_en_paneles({"type": "estado", "texto": aviso})
+
+    def registrar_evento_ciclo(self, host_orca: Any | None, event: Any, ctx: Any) -> None:
+        """Escucha eventos oficiales de OrcaSlicer 2.5+ respetando separación estricta worker vs. hilo UI.
+
+        - `SliceStarted` y `GCodeExportFinished` llegan en el hilo de laminado: nunca tocan la UI.
+          El análisis pesado ocurre en el worker thread (`psGCodePostProcess` o `GCodeExportFinished`).
+        - `SlicingJobComplete`, `PresetSelected`, `ProjectOpened`, `NewProject`, `PlateSelected` llegan
+          en el hilo UI: publican una sola vez en paneles/notificación o invalidan resultados viejos.
+        """
+        nombre = str(getattr(event, "name", event) or "")
+        code_raw = getattr(ctx, "code", "Ok")
+        code = str(getattr(code_raw, "name", code_raw) or "Ok")
+        msg = str(getattr(ctx, "msg", "") or "").strip()
+
+        if nombre == "SliceStarted":
+            with self._lock:
+                self.generacion_laminado += 1
+                self.laminando = True
+                self.pendiente_publicar_ui = False
+                self.aviso_estado_dock = None
+            return
+
+        if nombre == "GCodeExportFinished":
+            # Modo 100 % Low risk (0 popups): no abrimos rutas fuera de psGCodePostProcess.
+            # Sólo avisamos si el usuario exportó .bgcode binario no compatible.
+            if code == "Ok" and msg and msg.lower().endswith(".bgcode"):
+                with self._lock:
+                    self.aviso_estado_dock = "Formato .bgcode binario no compatible; exporta G-code ASCII."
+            return
+
+        if nombre == "SlicingJobComplete":
+            # Hilo UI: único punto de publicación en dock/ventana/notificación
+            with self._lock:
+                self.laminando = False
+                debe_publicar = self.pendiente_publicar_ui
+                self.pendiente_publicar_ui = False
+                gen_ok = self.generacion_analizada == self.generacion_laminado
+                aviso_err = self.aviso_estado_dock
+                self.aviso_estado_dock = None
+
+            if code != "Ok":
+                msg_c = "Laminado con error; reporte anterior descartado." if code == "Error" else "Laminado cancelado."
+                self._invalidar_a_perfil(host_orca, aviso=msg_c)
+                return
+
+            if debe_publicar and gen_ok:
+                res_act, ver_act, fuente_act = _ESTADO.obtener_actual()
+                if res_act is not None:
+                    self.notificar_nuevo_laminado(host_orca, res_act, ver_act, fuente_act)
+                return
+
+            # Si el usuario laminó pero psGCodePostProcess aún no corrió (corre al exportar/enviar),
+            # invalidar el reporte de la pieza anterior para jamás mostrar un «Listo» viejo.
+            msg_def = aviso_err or "Laminado nuevo: exporta/envía con Slicing pipeline o abre el .gcode."
+            self._invalidar_a_perfil(host_orca, aviso=msg_def)
+            return
+
+        if nombre in ("PresetSelected", "ProjectOpened", "NewProject", "PlateSelected"):
+            self._invalidar_a_perfil(host_orca)
+
+    def _postear_en_paneles(self, payload: dict[str, Any]) -> bool:
+        dock_vivo = False
+        with self._lock:
+            p_dock = self.panel_dock
+            w_det = self.ventana_detalles
+        if p_dock is not None:
+            try:
+                if p_dock.is_open():
+                    p_dock.post(payload)
+                    dock_vivo = True
+            except Exception:
+                pass
+        if w_det is not None:
+            try:
+                if w_det.is_open():
+                    w_det.post(payload)
+            except Exception:
+                pass
+        return dock_vivo
+
+    def notificar_nuevo_laminado(
+        self,
+        host_orca: Any | None,
+        res: dict[str, Any],
+        ver: int,
+        fuente: str,
+    ) -> bool:
+        """Actualiza paneles abiertos y lanza 1 sola notificación discreta si hay conflicto nuevo (hilo UI)."""
+        payload = {"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": False}
+        dock_vivo = self._postear_en_paneles(payload)
+
+        if dock_vivo:
+            return False
+
+        tarj = res.get("resumen_tarjetita") or {}
+        estado = str(tarj.get("estado") or "LISTO")
+        if estado not in ("REVISAR", "AVISO"):
+            return False
+
+        hallazgos = tarj.get("hallazgos") or []
+        prim = hallazgos[0] if hallazgos else {}
+        sha16 = str((res.get("contexto") or {}).get("sha256_16") or "")
+        clave = (sha16, estado, str(prim.get("codigo") or ""))
+        with self._lock:
+            if self.ultima_notif_clave == clave:
+                return False
+
+        ui = self._ui_de(host_orca)
+        push_fn = getattr(ui, "push_notification", None)
+        if not callable(push_fn):
+            return False
+
+        tit = str(prim.get("titulo_es") or (res.get("cuello_botella") or {}).get("titulo") or "Revisa tu laminado")
+        z_mm = prim.get("z_mm")
+        z_txt = f" (Z {float(z_mm):.1f} mm)" if z_mm is not None else ""
+        texto = f"Replix Check: {tit}{z_txt}."
+
+        def _al_clic_notif() -> bool:
+            self.abrir_dock(host_orca, forzar=True)
+            return True
+
+        lvl_enum = getattr(ui, "NotificationLevel", None)
+        if estado == "AVISO":
+            lvl = getattr(lvl_enum, "WarningNotificationLevel", 1)
+        else:
+            lvl = getattr(lvl_enum, "SeriousWarningNotificationLevel", 2)
+
+        enviada = False
+        try:
+            # Firma oficial OrcaSlicer (`PluginHostUi.cpp`): push_notification(level, text, hyper_text=..., on_click=...)
+            push_fn(lvl, texto, hyper_text="Abrir Replix Check", on_click=_al_clic_notif)
+            enviada = True
+        except TypeError:
+            try:
+                push_fn(lvl, texto, "Abrir Replix Check", _al_clic_notif)
+                enviada = True
+            except Exception:
+                enviada = False
+        except Exception:
+            enviada = False
+
+        if enviada:
+            with self._lock:
+                self.ultima_notif_clave = clave
+        return enviada
+
+
+_DOCK = _GestorDockOrca()
 
 
 def _normalizar_valor_cfg(val: Any) -> str:
@@ -425,31 +898,73 @@ def construir_analisis_desde_preset(preset_info: dict[str, Any]) -> tuple[dict[s
     return analisis, hardware
 
 
+def _normalizar_mensaje_ui(data: Any) -> dict[str, Any]:
+    """Normaliza mensajes del WebView aceptando dict, JSON str o bytes (compatibilidad Pages/Dock)."""
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, (str, bytes)):
+        try:
+            parsed = json.loads(data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
 def manejar_mensaje_ui(
     mensaje: dict[str, Any],
     host_orca: Any | None = None,
 ) -> dict[str, Any] | None:
     """Procesa mensajes del WebView (pestaña o ventana) con 0 permisos de disco."""
-    cmd = str((mensaje or {}).get("cmd") or "").strip()
+    mensaje = _normalizar_mensaje_ui(mensaje)
+    cmd = str(mensaje.get("cmd") or "").strip()
 
-    if cmd == "init":
+    if cmd in ("init", "dock_ready"):
         res, ver, fuente = _ESTADO.obtener_actual()
         if res is None:
             preset = leer_preset_vivo_orca(host_orca)
-            res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
-        return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+            if preset:
+                _DOCK.actualizar_hw_vivo(preset)
+                res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            else:
+                an_v, hw_v = construir_analisis_desde_preset({})
+                res = diagnosticar(an_v, hardware=hw_v)
+                ver, fuente = 0, "Perfil en espera"
+        return {"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": _DOCK.laminando}
 
-    if cmd == "sync":
+    if cmd == "abrir_dock":
+        _DOCK.abrir_dock(host_orca, forzar=True)
+        return None
+
+    if cmd == "ver_detalles":
+        foco = str(mensaje.get("foco") or "").strip() or None
+        _DOCK.abrir_ventana_detalles(host_orca, foco=foco)
+        return None
+
+    if cmd in ("sync", "dock_sync"):
         ver_cli = int(mensaje.get("version") or 0)
         res, ver, fuente = _ESTADO.obtener_si_cambio(ver_cli)
         if res is not None:
-            return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+            return {"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": _DOCK.laminando}
+        # Si en el arranque preset_bundle() aún no estaba listo (ver==0), reintentar limpiamente
+        if ver_cli == 0 and _ESTADO.version == 0:
+            preset = leer_preset_vivo_orca(host_orca)
+            if preset:
+                _DOCK.actualizar_hw_vivo(preset)
+                res_p, ver_p, fuente_p = _ESTADO.guardar_perfil_vivo(preset)
+                return {"type": "datos", "datos": res_p, "version": ver_p, "fuente": fuente_p, "laminando": _DOCK.laminando}
+        if cmd == "dock_sync" and bool(mensaje.get("laminando")) != bool(_DOCK.laminando):
+            return {"type": "laminando", "laminando": _DOCK.laminando}
         return None
 
     if cmd == "leer_perfil":
         preset = leer_preset_vivo_orca(host_orca)
-        res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
-        return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+        if preset:
+            _DOCK.actualizar_hw_vivo(preset)
+            res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+        return {"type": "estado", "texto": "Perfil de OrcaSlicer aún no disponible"}
 
     if cmd == "cargar_gcode":
         nombre = str(mensaje.get("nombre") or "archivo.gcode")
@@ -460,11 +975,11 @@ def manejar_mensaje_ui(
             crudo = base64.b64decode(b64, validate=False)
             if len(crudo) > _MAX_BYTES_SUBIDA:
                 return {"type": "estado", "texto": "Archivo G-code supera 25 MB"}
-            analisis = analizar_gcode_orca_bytes(crudo, nombre=nombre)
             preset = leer_preset_vivo_orca(host_orca)
+            _DOCK.actualizar_hw_vivo(preset)
             _, hw_vivo = construir_analisis_desde_preset(preset)
+            analisis = analizar_gcode_orca_bytes(crudo, nombre=nombre)
             meta_gc = analisis.get("meta") or {}
-            # C02: pasar explícitamente hardware vivo junto al del G-code para detectar discrepancias sin ocultar bloqueos
             res, ver, fuente = _ESTADO.guardar_laminado(
                 analisis,
                 hardware={
@@ -491,8 +1006,8 @@ def manejar_mensaje_ui(
             crudo = base64.b64decode(b64, validate=False)
             if len(crudo) > _MAX_BYTES_SUBIDA:
                 return {"type": "estado", "texto": "Archivo CSV supera 25 MB"}
-            tel = leer_telemetria_csv_bytes(crudo, nombre=nombre)
             preset = leer_preset_vivo_orca(host_orca)
+            tel = leer_telemetria_csv_bytes(crudo, nombre=nombre)
             res, ver, fuente = _ESTADO.guardar_csv(tel, preset_respaldo=preset)
             return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
         except ErrorTamanoArchivo as exc:
@@ -508,14 +1023,40 @@ def generar_html_inicial_orca(host_orca: Any | None = None, tema_inicial: str = 
     res, _, _ = _ESTADO.obtener_actual()
     if res is None:
         preset = leer_preset_vivo_orca(host_orca)
-        res, _, _ = _ESTADO.guardar_perfil_vivo(preset)
+        if preset:
+            _DOCK.actualizar_hw_vivo(preset)
+            res, _, _ = _ESTADO.guardar_perfil_vivo(preset)
+        else:
+            an_v, hw_v = construir_analisis_desde_preset({})
+            res = diagnosticar(an_v, hardware=hw_v)
     return generar_reporte_html(res, tema_inicial=tema_inicial)
 
 
 def procesar_gcode_post_laminado(gcode_path: str | Path) -> dict[str, Any]:
-    """Ejecutado por el hook oficial `psGCodePostProcess` (carpeta pre-aprobada, 0 popups, 0 UI)."""
+    """Ejecutado por el hook oficial `psGCodePostProcess` (hilo worker, carpeta pre-aprobada, 0 popups, 0 UI)."""
+    with _DOCK._lock:
+        gen_inicio = _DOCK.generacion_laminado
     analisis = analizar_gcode_orca(gcode_path)
-    res, _, _ = _ESTADO.guardar_laminado(analisis, hardware={"pipeline_activo": True}, prefijo_fuente="Slice Orca")
+    hw_cache = _DOCK.obtener_hw_vivo_cache()
+    meta_gc = analisis.get("meta") or {}
+    hw_post = {
+        "impresora": hw_cache.get("impresora") if not meta_gc.get("modelo_impresora_gcode") else None,
+        "imagen_impresora": hw_cache.get("imagen_impresora"),
+        "boquilla_diametro_mm": hw_cache.get("boquilla_diametro_mm"),
+        "boquilla_material": hw_cache.get("boquilla_material"),
+        "pipeline_activo": True,
+    }
+    with _DOCK._lock:
+        if _DOCK.generacion_laminado != gen_inicio:
+            # El usuario cambió de placa o inició otro laminado mientras analizaba: descartar sin pisar estado
+            return diagnosticar(analisis, hardware=hw_post)
+        res, _, _ = _ESTADO.guardar_laminado(analisis, hardware=hw_post, prefijo_fuente="Slice Orca")
+        sha16 = str((res.get("contexto") or {}).get("sha256_16") or "")
+        _DOCK.generacion_analizada = _DOCK.generacion_laminado
+        _DOCK.pendiente_publicar_ui = True
+        _DOCK.aviso_estado_dock = None
+        if sha16:
+            _DOCK.sha_ultimo_slice = sha16
     return res
 
 
@@ -552,7 +1093,7 @@ def registrar_en_orca(modulo_orca: Any | None = None) -> dict[str, Any]:
                 return generar_html_inicial_orca(host_orca=m, tema_inicial="macos27-dark")
 
             def on_message(self, data: Any) -> None:
-                resp = manejar_mensaje_ui(data if isinstance(data, dict) else {}, host_orca=m)
+                resp = manejar_mensaje_ui(_normalizar_mensaje_ui(data), host_orca=m)
                 if resp is not None:
                     self.post_message(resp)
 
@@ -575,6 +1116,7 @@ def registrar_en_orca(modulo_orca: Any | None = None) -> dict[str, Any]:
                 if not ruta:
                     return m.ExecutionResult.success("Replix Check: sin ruta de G-code.")
                 try:
+                    # Hilo de laminado (worker): sólo analizar y guardar estado; UI publica en SlicingJobComplete
                     res = procesar_gcode_post_laminado(ruta)
                     titulo = (res.get("cuello_botella") or {}).get("titulo") or "Pre-vuelo listo"
                     return m.ExecutionResult.success(f"Replix Check: {titulo}")
@@ -588,52 +1130,44 @@ def registrar_en_orca(modulo_orca: Any | None = None) -> dict[str, Any]:
     script_base = getattr(script_mod, "ScriptPluginCapabilityBase", None)
     if script_base is not None:
         class ReplixCheckWindowScript(script_base):  # type: ignore[misc, valid-type]
-            window: Any = None
-            _cola: queue.Queue[dict[str, Any]] | None = None
-            _cancelado = False
-
             def get_name(self) -> str:
                 return "Open Replix Check"
 
-            def execute(self) -> Any:
-                if self.window is not None and self.window.is_open():
-                    return m.ExecutionResult.success("Replix Check ya está abierto.")
-                cola: queue.Queue[dict[str, Any]] = queue.Queue()
-                self._cola = cola
-                self._cancelado = False
+            def on_load(self) -> None:
                 try:
-                    html = generar_html_inicial_orca(host_orca=m, tema_inicial="macos27-dark")
-                    self.window = m.host.ui.create_window(
-                        title=f"{PLUGIN_NAME} v{PLUGIN_VERSION}",
-                        html=html,
-                        width=1180,
-                        height=760,
-                        on_message=self._al_mensaje,
-                        on_close=lambda: cola.put({"cmd": "_close"}),
-                    )
-                    while True:
-                        ev = cola.get()
-                        if self._cancelado or ev.get("cmd") == "_close":
-                            return m.ExecutionResult.success("Replix Check cerrado.")
-                except Exception as exc:
-                    return m.ExecutionResult.failure(
-                        getattr(getattr(m, "PluginResult", None), "RecoverableError", 1),
-                        f"No se pudo abrir la ventana de Replix Check: {exc}",
-                    )
-                finally:
-                    self._cola = None
-                    self.window = None
+                    if _DOCK.soporta_dock(m):
+                        _DOCK.abrir_dock(m, forzar=False)
+                except Exception:
+                    pass
+
+            def on_unload(self) -> None:
+                try:
+                    _DOCK.cerrar_todo()
+                except Exception:
+                    pass
+
+            def on_lifecycle_event(self, event: Any, ctx: Any) -> None:
+                try:
+                    _DOCK.registrar_evento_ciclo(m, event, ctx)
+                except Exception:
+                    pass
+
+            def execute(self) -> Any:
+                # Nivel 1: abrir tarjetita acoplable de ~300 px junto al visor 3D (disponible desde 2.5.0+)
+                if _DOCK.soporta_dock(m):
+                    ok_dock = _DOCK.abrir_dock(m, forzar=True)
+                    if ok_dock:
+                        return m.ExecutionResult.success("Replix Check: panel rápido abierto.")
+                # Respaldo unificado: reutilizar el gestor de ventana de detalles (sin ventana paralela)
+                if _DOCK.abrir_ventana_detalles(m):
+                    return m.ExecutionResult.success("Replix Check: ventana de detalles abierta.")
+                return m.ExecutionResult.failure(
+                    getattr(getattr(m, "PluginResult", None), "RecoverableError", 1),
+                    "No se pudo abrir el panel ni la ventana de Replix Check.",
+                )
 
             def on_cancelled(self) -> None:
-                self._cancelado = True
-                if self._cola is not None:
-                    self._cola.put({"cmd": "_close"})
-
-            def _al_mensaje(self, data: Any) -> None:
-                resp = manejar_mensaje_ui(data if isinstance(data, dict) else {}, host_orca=m)
-                win = self.window
-                if resp is not None and win is not None and win.is_open():
-                    win.post(resp)
+                pass
 
         m.register_capability(ReplixCheckWindowScript)
         registradas.append("script")

@@ -28,10 +28,11 @@ TEMAS_VALIDOS = (
 
 
 def _json_seguro_en_script(datos: dict[str, Any]) -> str:
-    """Serializa JSON escapando `</` y separadores de línea para incrustar seguro en <script>."""
+    """Serializa JSON escapando `</`, `<!--` y separadores de línea para incrustar seguro en <script>."""
     crudo = json.dumps(datos, ensure_ascii=False)
     return (
         crudo.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
@@ -79,12 +80,17 @@ def generar_reporte_html(resultado: dict[str, Any], tema_inicial: str = "macos27
     titulo_archivo = str((resultado.get("contexto") or {}).get("archivo_gcode") or "Replix Check")
     titulo_safe = titulo_archivo.replace("<", "").replace(">", "")
 
-    return (
-        _PLANTILLA_HTML.replace("__TITULO__", titulo_safe)
-        .replace("__DATOS_JSON__", datos_json)
-        .replace("__DEMOS_JSON__", demos_json)
-        .replace("__ESTILO_INI__", estilo_ini)
-        .replace("__MODO_INI__", modo_ini)
+    mapa_sub = {
+        "__TITULO__": titulo_safe,
+        "__DATOS_JSON__": datos_json,
+        "__DEMOS_JSON__": demos_json,
+        "__ESTILO_INI__": estilo_ini,
+        "__MODO_INI__": modo_ini,
+    }
+    return re.sub(
+        r"__TITULO__|__DATOS_JSON__|__DEMOS_JSON__|__ESTILO_INI__|__MODO_INI__",
+        lambda m: mapa_sub[m.group(0)],
+        _PLANTILLA_HTML,
     )
 
 
@@ -617,9 +623,10 @@ h1.hero-title {
 .side-col {
   padding-left: var(--gutter);
   border-left: 1px solid var(--rule);
-  display: flex; flex-direction: column; justify-content: space-between;
-  gap: 10px; min-width: 0; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; justify-content: flex-start;
+  gap: 12px; min-width: 0; min-height: 0; overflow-y: auto;
 }
+#quick-chips { margin-top: auto; }
 .side-col:has(#sec-telemetry:not(.hidden)) {
   gap: 7px;
 }
@@ -715,10 +722,15 @@ h1.hero-title {
   .height-report-list { max-height: 175px; }
 }
 @media (max-height: 700px) {
-  .main-split { padding-block: 10px; }
+  .main-split { padding-block: 8px; }
   .clean-list { gap: 8px; margin-top: 8px; }
   .height-report-list { max-height: 112px; }
-  .plot-figure { padding-block: 26px 26px; min-height: 140px; }
+  .plot-figure { padding-block: 24px 24px; min-height: 130px; }
+  .plot-figure.is-traj { padding: 4px 4px 4px 0; min-height: 0; }
+  .plot-figure.is-staged { padding: 4px 12px 22px 44px; min-height: 0; }
+  .plot-figure.is-staged .stage-bar { margin-bottom: 20px; }
+  .traj-svg { max-height: 145px; }
+  .orca-action-card { padding: 7px 9px; gap: 4px; }
   .pl-layer, .pl-x { top: calc(100% + 9px); }
   .pl-bound::before { bottom: calc(100% + 6px); }
   .side-col { gap: 7px; }
@@ -739,6 +751,194 @@ h1.hero-title {
   .machine-cluster .sep { display: none; }
   h1.hero-title { font-size: 26px; }
   .empty-stage { flex-direction: column; text-align: center; }
+}
+
+/* ================= V0.4.0 (CALIDAD 1.0: VERSION, 2 PESTANAS, TRAYECTORIAS, RUTA ORCA) ================= */
+.ver-badge {
+  font-size: var(--axis);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 2px 7px;
+  margin-left: 4px;
+}
+.diff-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  background: var(--safe-tint);
+  border: 1px solid var(--safe);
+  color: var(--safe);
+  font-size: var(--axis);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.plot-figure.is-traj {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 6px 4px 4px 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.plot-figure.is-staged {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 6px 12px 26px 44px;
+  min-height: 0;
+}
+.plot-figure.is-staged .stage-bar {
+  margin-left: -44px;
+  margin-right: -12px;
+  margin-bottom: 24px;
+}
+.stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 5px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+.stage-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-tab {
+  position: relative;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: 600 var(--small)/1.2 var(--font);
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-tab:hover { color: var(--ink); background: var(--soft); }
+.stage-tab.active {
+  color: var(--ink);
+  background: var(--soft);
+  border-color: var(--outline);
+}
+.stage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hot);
+  display: inline-block;
+}
+.stage-dot.ok { background: var(--safe); }
+.stage-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scale-note-lbl {
+  font-size: var(--axis);
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.traj-wrap {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.traj-svg {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 205px;
+  display: block;
+}
+.traj-meta-bar {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  font-size: var(--axis);
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+.orca-action-card {
+  border: 1px solid var(--outline);
+  border-left: 3px solid var(--hot);
+  background: var(--soft);
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.orca-action-card.is-warn { border-left-color: var(--amber); }
+.orca-action-lead {
+  font-size: var(--small);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.orca-path-box {
+  font-size: var(--axis);
+  color: var(--brand-blue);
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.orca-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 5px 9px;
+  font-size: var(--axis);
+}
+.orca-setting-name { font-weight: 600; color: var(--ink); }
+.orca-setting-val { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; }
+.orca-val-old { color: var(--quiet); text-decoration: line-through; font-weight: 400; }
+.orca-val-new { color: var(--safe); }
+.orca-action-note {
+  font-size: var(--axis);
+  color: var(--muted);
+  line-height: 1.35;
+}
+.formula-details {
+  margin-top: 2px;
+  font-size: var(--axis);
+  color: var(--muted);
+}
+.formula-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--brand-blue);
+}
+.formula-eq {
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  font-size: var(--axis);
+  color: var(--body);
 }
 
 /* ================= MINI FICHA PDF (1 HOJA CARTA · ESTILO pdf_estilo.py) ================= */
@@ -810,6 +1010,7 @@ h1.hero-title {
             </svg>
           </span>
           <span>Replix <span class="brand-accent">Check</span></span>
+          <span id="brand-version" class="ver-badge mono">v0.4.0</span>
         </div>
         <i class="sep"></i>
         <span class="flex file-chip" id="file-chip">
@@ -856,6 +1057,7 @@ h1.hero-title {
         </span>
       </div>
       <div class="flex duration-cluster">
+        <span id="hw-diff-chip" class="diff-chip hidden"></span>
         <span id="hw-layers-wrap" class="flex summary-item">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
           <span id="hw-layers"></span>
@@ -890,6 +1092,19 @@ h1.hero-title {
         </div>
 
         <figure id="plot-figure" class="plot-figure" aria-label="Curva de flujo o proceso">
+          <div id="stage-bar" class="stage-bar hidden">
+            <div class="stage-tabs" role="tablist">
+              <button id="st-traj" type="button" class="stage-tab" role="tab" onclick="setStageTab('traj')"></button>
+              <button id="st-flow" type="button" class="stage-tab" role="tab" onclick="setStageTab('flow')"></button>
+            </div>
+            <div class="stage-right">
+              <span id="scale-note" class="scale-note-lbl hidden"></span>
+              <div id="stage-sub-pills" class="mode-switch hidden">
+                <button id="sub-a" type="button" class="mode-pill" onclick="setStageSub('a')"></button>
+                <button id="sub-b" type="button" class="mode-pill" onclick="setStageSub('b')"></button>
+              </div>
+            </div>
+          </div>
           <div id="plot-box" class="plot-box"></div>
         </figure>
 
@@ -898,7 +1113,7 @@ h1.hero-title {
           <div id="vernier-strip" class="vernier-strip hidden">
             <label for="vernier-sl" id="lbl-vernier" class="vernier-lbl"></label>
             <input id="vernier-sl" type="range" class="vernier-sl" min="0" max="16.5" step="0.1" oninput="onHeightInput(this.value)" />
-            <input id="height-num" type="number" class="margin-in height-in mono" min="0" max="16.5" step="0.1" placeholder="mm" aria-label="Z mm" oninput="onHeightInput(this.value)" />
+            <input id="height-num" type="number" class="margin-in height-in mono" min="0" max="16.5" step="0.1" placeholder="0.0" aria-label="Z mm" oninput="onHeightInput(this.value)" />
             <span class="height-unit mono">mm</span>
             <span id="height-origin" class="origin-tag is-measured"></span>
             <button id="height-clear" type="button" class="clear-btn hidden" onclick="clearHeight()" aria-label="Limpiar altura">×</button>
@@ -927,6 +1142,13 @@ h1.hero-title {
       </section>
 
       <aside class="side-col" aria-label="Revisión física">
+        <section id="sec-orca-action" class="side-section hidden">
+          <h2 class="flex side-h2"><span id="lbl-orca-action"></span> <span id="orig-orca-action" class="origin-tag">G-CODE</span></h2>
+          <div id="box-orca-action"></div>
+        </section>
+
+        <hr id="hr-orca-action" class="side-hr hidden" />
+
         <section id="sec-height-report" class="side-section hidden">
           <h2 class="flex side-h2"><span id="lbl-height-report"></span> <span id="badge-height-report" class="count-pill"></span></h2>
           <div id="height-obj-picker" class="obj-picker hidden"></div>
@@ -943,15 +1165,15 @@ h1.hero-title {
 
         <hr id="hr-telemetry" class="side-hr hidden" />
 
-        <section class="side-section">
+        <section id="sec-findings" class="side-section">
           <h2 class="flex side-h2"><span id="lbl-findings"></span> <span id="cnt-findings" class="count-pill">0</span></h2>
           <ul id="list-findings" class="clean-list"></ul>
           <button id="btn-more-findings" type="button" class="ui-btn more-findings-btn hidden" onclick="toggleMoreFindings()"></button>
         </section>
 
-        <hr class="side-hr" />
+        <hr id="hr-findings" class="side-hr" />
 
-        <section class="side-section">
+        <section id="sec-missing" class="side-section">
           <h2 class="flex side-h2"><span id="lbl-missing"></span> <span id="cnt-missing" class="count-pill">0</span></h2>
           <ul id="list-missing" class="clean-list unknown"></ul>
         </section>
@@ -990,6 +1212,12 @@ h1.hero-title {
         <button id="btn-csv-orca" type="button" class="opt-item" onclick="abrirSelectorCsv(); cerrarMenus();">
           <span id="lbl-opt-csv"></span>
           <span id="lbl-opt-csv-sub" class="opt-sub"></span>
+        </button>
+      </li>
+      <li id="opt-li-dock" class="hidden">
+        <button id="btn-dock-orca" type="button" class="opt-item" onclick="orcaAbrirDock(); cerrarMenus();">
+          <span id="lbl-opt-dock"></span>
+          <span class="opt-sub">296 px</span>
         </button>
       </li>
       <li>
@@ -1219,8 +1447,21 @@ const I18N = {
     statusLayer2: "G-code vs. Telemetría CSV",
     heroFlowHigh: "Flujo por encima del límite declarado",
     heroFlowNear: "Flujo en el techo del perfil",
-    heroOkTitle: "Pre-vuelo sin conflictos",
-    heroProfileOk: "Perfil activo sin conflictos",
+    heroOkTitle: "Sin conflictos en lo revisado",
+    heroProfileOk: "Listo para revisar tu laminado",
+    stageTraj: "Trayectorias",
+    stageFlow: "Flujo y tiempo",
+    projXZ: "Alzado X-Z",
+    projXY: "Capa 1 X-Y",
+    scaleMag: "Escala vertical ampliada",
+    subFlow: "Flujo (mm³/s)",
+    subDt: "Tiempo extrusión (s)",
+    orcaActionH: "Qué revisar en OrcaSlicer",
+    optDock: "Abrir panel rápido",
+    originSelected: "SELECCIONADA",
+    slotNoLimTitle: "Límite de flujo del filamento",
+    slotNoLimSub: "Sin declarar",
+    formulaBtn: "Ver fórmula",
     findingFlowTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, dentro de tu límite de <strong>{lim} mm³/s</strong>.",
     findingFlowOverTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, por encima del límite declarado de <strong>{lim} mm³/s</strong>.",
     findingFlowCappedTpl: "Pico de <strong>{pico} mm³/s</strong> (Orca topa velocidad cerca del límite de <strong>{lim} mm³/s</strong> en {n} capas).",
@@ -1319,11 +1560,11 @@ const I18N = {
     noCsv: "Sin CSV",
     readingProf: "Leyendo perfil vivo...",
     ready: "Listo",
-    pipeTipHtml: "Automático sin popups (1 sola vez): activa <code>Process (Avanzado) → Others → Slicing pipeline → Replix Check</code> y cada <b>Slice plate</b> aparecerá solo aquí.",
+    pipeTipHtml: "Automático sin popups (1 sola vez): activa <code>Process (Avanzado) → Others → Slicing pipeline → Replix Check</code>; se actualiza al <b>exportar o enviar</b> el G-code (o usa <b>Abrir G-code</b>).",
     guideTitle: "Cómo usar Replix Check (3 pasos)",
     guideSub: "Sólo lectura · 0 permisos extra · nunca modifica tu G-code ni tu impresora",
     guideSteps: [
-      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo al laminar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (o usa Abrir G-code).", app: "Revisa traslados bajos por objeto, compatibilidad de boquilla, cama en multi-material, ventilador constante y PA." },
+      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo al exportar o enviar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (al exportar/enviar) o usa Abrir G-code.", app: "Revisa traslados bajos por objeto, compatibilidad de boquilla, cama en multi-material, ventilador constante y PA." },
       { n: "2", tag: "Calibración", title: "Prueba de Flujo Máximo", you: "Lamina Calibration → Max Flowrate y desliza el Vernier a la altura donde inició el defecto.", app: "Calcula el último escalón sano y sugiere un margen editable (70 % o 86 %) listo para copiar a OrcaSlicer." },
       { n: "3", tag: "Opcional · CSV / PDF", title: "G-code vs. Telemetría CSV", you: "Desde Opciones adjunta un CSV de tu impresora (incluye script para Moonraker/Klipper) o imprime hoja PDF.", app: "Compara temperatura real y duración contra el plan para distinguir caídas de calentador vs. zona de fusión." }
     ],
@@ -1397,8 +1638,21 @@ const I18N = {
     statusLayer2: "G-code vs. Printer CSV",
     heroFlowHigh: "Flow exceeds declared profile cap",
     heroFlowNear: "Flow riding profile cap",
-    heroOkTitle: "Pre-flight passed with no conflicts",
-    heroProfileOk: "Active profile looks clean",
+    heroOkTitle: "No conflicts in checked items",
+    heroProfileOk: "Ready to check your slice",
+    stageTraj: "Toolpaths",
+    stageFlow: "Flow & time",
+    projXZ: "Elevation X-Z",
+    projXY: "Layer 1 X-Y",
+    scaleMag: "Vertical scale magnified",
+    subFlow: "Flow (mm³/s)",
+    subDt: "Extrusion time (s)",
+    orcaActionH: "What to check in OrcaSlicer",
+    optDock: "Open quick panel",
+    originSelected: "SELECTED",
+    slotNoLimTitle: "Filament flow limit",
+    slotNoLimSub: "Not set",
+    formulaBtn: "Show formula",
     findingFlowTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, within your <strong>{lim} mm³/s</strong> profile cap.",
     findingFlowOverTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, above the declared <strong>{lim} mm³/s</strong> cap.",
     findingFlowCappedTpl: "Peak of <strong>{pico} mm³/s</strong> (Orca caps speed near <strong>{lim} mm³/s</strong> on {n} layers).",
@@ -1497,11 +1751,11 @@ const I18N = {
     noCsv: "No CSV",
     readingProf: "Reading live profile...",
     ready: "Ready",
-    pipeTipHtml: "Auto-run with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code> and every <b>Slice plate</b> updates here automatically.",
+    pipeTipHtml: "Auto-run with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code>; updates automatically on <b>G-code export/send</b> (or click <b>Open G-code</b>).",
     guideTitle: "How to use Replix Check (3 steps)",
     guideSub: "Read-only · 0 extra permissions · never modifies your G-code or printer",
     guideSteps: [
-      { n: "1", tag: "One-time · 0 popups", title: "Pre-flight on Slice", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (or click Open G-code).", app: "Checks sequential by-object low-clearance travels, nozzle wear, multi-material bed conflicts, steady fan, and PA." },
+      { n: "1", tag: "One-time · 0 popups", title: "Pre-flight on export / print", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (runs on export/send) or click Open G-code.", app: "Checks sequential by-object low-clearance travels, nozzle wear, multi-material bed conflicts, steady fan, and PA." },
       { n: "2", tag: "Calibration", title: "Max Flowrate Caliper", you: "Slice Calibration → Max Flowrate and drag the Caliper slider to the height where defects start.", app: "Finds the last clean step and lets you pick an adjustable margin (default 70% or 86%) to copy into OrcaSlicer." },
       { n: "3", tag: "Optional · CSV / PDF", title: "G-code vs. Printer CSV", you: "Open Options to attach a printer telemetry CSV (includes a Moonraker/Klipper logger script) or print a 1-page PDF.", app: "Compares actual nozzle temps and runtime against the G-code plan to spot heater sag or early stops." }
     ],
@@ -1559,6 +1813,9 @@ const state = {
   goal: "speed",
   marginPct: 86,
   chartMode: "auto",
+  stageTab: "auto",
+  trajProj: "xz",
+  flowSub: "flow",
   optionsOpen: false,
   limitsOpen: false,
   guideOpen: false,
@@ -2009,7 +2266,24 @@ function avisosEfectivos(m, mg) {
       categoria: "HALLAZGO",
       titulo: `Pico máximo (${Number(mg.gcodeMax).toFixed(1)} mm³/s) rebasa ${refTxt}`,
       detalle: p98Det + detFin,
-      origen: "DERIVADO"
+      origen: "DERIVADO",
+      accion_orca: {
+        lead_es: "Reduce la velocidad para respetar tu tope medido.",
+        lead_en: "Lower speed to stay within your measured cap.",
+        ruta_es: "Filamento › Velocidad volumétrica máxima",
+        ruta_en: "Filament › Max volumetric speed",
+        ajuste_es: "Velocidad volumétrica máx.",
+        ajuste_en: "Max volumetric speed",
+        de_es: "Sobre tu prueba",
+        a_es: "≤ tu objetivo",
+        de_en: "Above test",
+        a_en: "≤ target cap",
+        nota_es: "El pico del G-code supera tu techo medido con vernier.",
+        nota_en: "G-code peak flow exceeds your measured caliper ceiling.",
+        corto_es: "Reduce flujo a tu techo medido",
+        corto_en: "Lower flow to measured cap",
+        icono: "flow"
+      }
     });
   }
   return base;
@@ -2170,8 +2444,10 @@ function claseOrigen(o) {
 function margenActual(m) {
   const mo = DATOS.margen_operativo || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
-  const declarado = mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null);
-  const origenDeclarado = mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE");
+  const tarjM = (DATOS.resumen_tarjetita && DATOS.resumen_tarjetita.metricas) ? DATOS.resumen_tarjetita.metricas : {};
+  const limNoComp = tarjM.limite_comparable === false;
+  const declarado = limNoComp ? null : (mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null));
+  const origenDeclarado = limNoComp ? "G-CODE" : (mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE"));
   const gcodeP98 = mo.gcode_p98_mm3s != null ? Number(mo.gcode_p98_mm3s) : (mo.gcode_pico_mm3s != null ? Number(mo.gcode_pico_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null));
   const gcodeMax = mo.gcode_max_mm3s != null ? Number(mo.gcode_max_mm3s) : (gFlow.pico_max_mm3s != null ? Number(gFlow.pico_max_mm3s) : gcodeP98);
   const gcodePico = gcodeP98 != null ? gcodeP98 : gcodeMax;
@@ -2205,7 +2481,7 @@ function margenActual(m) {
       pctCerca = +(pctRaw > 0 && pctRaw < 1 ? pctRaw.toFixed(2) : pctRaw.toFixed(1));
       origenPct = "SEGMENTOS_HISTOGRAMA";
     }
-  } else if (mo.gcode_pct_tiempo_cerca_techo != null) {
+  } else if (!limNoComp && mo.gcode_pct_tiempo_cerca_techo != null) {
     pctCerca = Number(mo.gcode_pct_tiempo_cerca_techo);
   } else if (refPct && (DATOS.capas_inspeccion || []).length) {
     let dtTot = 0, dtHigh = 0;
@@ -2222,7 +2498,7 @@ function margenActual(m) {
     }
   }
   return {
-    declarado, origenDeclarado, gcodePico, gcodeP98, gcodeMax, pctCerca, origenPct,
+    declarado, origenDeclarado, limNoComp, gcodePico, gcodeP98, gcodeMax, pctCerca, origenPct,
     medido, origenMedido, objetivoPct, techoOp, margenPct,
     maxExcedeTechoOp, maxExcedeMedido,
     origenMargen: medido != null ? "DERIVADO" : "NO_EVALUABLE"
@@ -2595,6 +2871,9 @@ function aplicarNuevosDatos(nuevo, fuente, ver) {
   state.datosUsuario = null;
   if (!mismoGcode) {
     state.medidoOverride = null;
+    state.stageTab = "auto";
+    state.trajProj = "xz";
+    state.flowSub = "flow";
     state.alturaMm = (DATOS.flujo || {}).altura_vernier_mm ?? ((DATOS.inspeccion_altura || {}).disponible ? DATOS.inspeccion_altura.altura_mm : null);
     state.objIdxSel = (DATOS.inspeccion_altura && DATOS.inspeccion_altura.disponible && DATOS.inspeccion_altura.obj_idx != null)
       ? Number(DATOS.inspeccion_altura.obj_idx)
@@ -2614,6 +2893,40 @@ function orcaLeerPerfil() {
   if (!TIENE_PUENTE_ORCA) return;
   setStatusTxt(t("readingProf"));
   window.orca.postMessage({ cmd: "leer_perfil" });
+}
+
+function orcaAbrirDock() {
+  if (!TIENE_PUENTE_ORCA) return;
+  window.orca.postMessage({ cmd: "abrir_dock" });
+}
+
+function setStageTab(tab) {
+  state.stageTab = tab === "traj" ? "traj" : "flow";
+  if (state.stageTab === "traj" && state.chartMode === "thermal") {
+    state.chartMode = "flow";
+  }
+  render();
+}
+
+function setStageSub(which) {
+  const geom = DATOS.geometria_trayectorias || {};
+  const tabEff = resolverStageTab();
+  if (tabEff === "traj") {
+    state.trajProj = which === "b" ? "xy" : "xz";
+  } else {
+    state.flowSub = which === "b" ? "dt" : "flow";
+  }
+  render();
+}
+
+function resolverStageTab() {
+  const geom = DATOS.geometria_trayectorias || {};
+  const tieneGeom = !!(geom && geom.disponible && ((geom.objetos && geom.objetos.length) || (geom.perfil_xz && geom.perfil_xz.length)));
+  if (!tieneGeom) return "flow";
+  if (state.stageTab === "traj" || state.stageTab === "flow") return state.stageTab;
+  const tarj = DATOS.resumen_tarjetita || {};
+  if (tarj.vista_inicial_sugerida === "trayectorias" || (geom.cruces && geom.cruces.length > 0)) return "traj";
+  return "flow";
 }
 
 function orcaSubirArchivo(inputEl, cmd) {
@@ -2642,7 +2955,7 @@ function orcaSubirArchivo(inputEl, cmd) {
 
 function iniciarPuenteOrca() {
   if (!TIENE_PUENTE_ORCA) return;
-  ["orca-actions", "opt-li-prof", "opt-li-csv"].forEach(id => {
+  ["orca-actions", "opt-li-prof", "opt-li-csv", "opt-li-dock"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.classList.remove("hidden");
   });
@@ -2651,6 +2964,10 @@ function iniciarPuenteOrca() {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "datos" && msg.datos) {
         aplicarNuevosDatos(msg.datos, msg.fuente || t("ready"), msg.version);
+        if (msg.foco === "altura") {
+          const elH = document.getElementById("height-num");
+          if (elH) try { elH.focus(); elH.select(); } catch (e) {}
+        }
       } else if (msg.type === "estado") {
         setStatusTxt(msg.texto || t("ready"));
       }
@@ -2734,13 +3051,13 @@ function construirAporteAnonimo() {
   const avisos = avisosEfectivos(m, mg).map(a => a.codigo);
   return {
     schema: "replix-check-community-v1",
-    version: DATOS.version || "0.3.0",
-    slicer: (ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer",
+    version: DATOS.version || "0.4.0",
+    slicer: sanitizarTextoComunidad((ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer") || "OrcaSlicer",
     calibration_type: pr.reconocida ? (pr.tipo || null) : null,
     calibration_unit: m.unidad || null,
     printer_model: sanitizarTextoComunidad(ctx.impresora),
     nozzle_mm: ctx.boquilla_diametro_mm ?? null,
-    nozzle_material: ctx.boquilla_material || null,
+    nozzle_material: sanitizarTextoComunidad(ctx.boquilla_material),
     polymer_family: ctx.familia_material || null,
     layer_height_mm: ctx.altura_capa_mm ?? null,
     nozzle_temp_c: aj.nozzle_temperature ?? null,
@@ -3134,6 +3451,229 @@ function renderPlotSteps(pr, m) {
   `;
 }
 
+function renderPlotTrajectories(geom, insp) {
+  if (!geom || !geom.disponible) return "";
+  const objs = geom.objetos || [];
+  const cruces = geom.cruces || [];
+  const perfil = geom.perfil_xz || [];
+  const h1 = geom.huella_capa1 || null;
+  const W = 760, H = 225;
+  const isXY = state.trajProj === "xy";
+
+  let metaParts = [];
+  if (geom.altura_max_mm != null) metaParts.push(`${state.lang === "en" ? "Max height" : "Altura máx."}: ${Number(geom.altura_max_mm).toFixed(1)} mm`);
+  if (h1 && (Number(h1.ancho_x_mm || 0) >= 0.5 || Number(h1.ancho_y_mm || 0) >= 0.5)) {
+    const ax = Number(h1.ancho_x_mm || 0), ay = Number(h1.ancho_y_mm || 0);
+    const esPlacaMulti = objs.length > 1;
+    const lblBase = esPlacaMulti
+      ? (state.lang === "en" ? "Plate span" : "Área en placa")
+      : (state.lang === "en" ? "Base footprint" : "Huella base");
+    if (ax >= 0.5 && ay >= 0.5) {
+      metaParts.push(`${lblBase}: ${ax.toFixed(1)}×${ay.toFixed(1)} mm`);
+    } else {
+      metaParts.push(`${state.lang === "en" ? "Base span" : "Ancho base"}: ${Math.max(ax, ay).toFixed(1)} mm`);
+    }
+  }
+  if (geom.relacion_altura_base != null) {
+    metaParts.push(`${state.lang === "en" ? "H/base ratio" : "Relación H/base"}: ${Number(geom.relacion_altura_base).toFixed(2)}×`);
+  }
+  metaParts.push(geom.tiene_brim
+    ? `Brim: ${geom.brim_type || "ON"}`
+    : (state.lang === "en" ? "No brim declared" : "Sin brim declarado"));
+  if (geom.cobertura_parcial) {
+    metaParts.push(state.lang === "en" ? "Partial coverage (250k cap)" : "Cobertura parcial (tope 250k)");
+  }
+  const metaHtml = `<div class="traj-meta-bar mono">${metaParts.map(p => `<span>${escHtml(p)}</span>`).join("")}</div>`;
+
+  if (isXY) {
+    const xs = [], ys = [];
+    objs.forEach(o => { xs.push(Number(o.x_min), Number(o.x_max)); ys.push(Number(o.y_min), Number(o.y_max)); });
+    cruces.forEach(c => {
+      if (c.x0 != null) xs.push(Number(c.x0));
+      if (c.x1 != null) xs.push(Number(c.x1));
+      if (c.y0 != null) ys.push(Number(c.y0));
+      if (c.y1 != null) ys.push(Number(c.y1));
+    });
+    if (h1) { xs.push(Number(h1.x_min), Number(h1.x_max)); ys.push(Number(h1.y_min), Number(h1.y_max)); }
+    if (!xs.length) return "";
+    const minX = Math.min(...xs) - 10, maxX = Math.max(...xs) + 10;
+    const minY = Math.min(...ys) - 10, maxY = Math.max(...ys) + 10;
+    const spanX = Math.max(20, maxX - minX);
+    const spanY = Math.max(20, maxY - minY);
+    const padL = 46, padR = 24, padT = 20, padB = 28;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    const sx = x => padL + ((x - minX) / spanX) * pw;
+    const sy = y => padT + ph - ((y - minY) / spanY) * ph;
+
+    let body = `<rect x="${padL}" y="${padT}" width="${pw}" height="${ph}" rx="5" fill="var(--panel)" stroke="var(--rule)"/>`;
+    objs.forEach((o, i) => {
+      const x1 = sx(Number(o.x_min)), x2 = sx(Number(o.x_max));
+      const y1 = sy(Number(o.y_max)), y2 = sy(Number(o.y_min));
+      const rw = Math.max(12, x2 - x1), rh = Math.max(26, y2 - y1);
+      const cy = (y1 + y2) / 2;
+      const ry = rh > (y2 - y1) ? (cy - rh / 2) : y1;
+      const stroke = i === 0 ? "var(--muted)" : "var(--flow)";
+      const fill = i === 0 ? "var(--soft)" : "var(--flow)";
+      body += `<rect x="${x1.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="${i === 0 ? 0.85 : 0.16}" stroke="${stroke}" stroke-width="1.5"/>`;
+      body += `<text x="${(x1 + rw / 2).toFixed(1)}" y="${(ry + rh / 2 + 4).toFixed(1)}" text-anchor="middle" fill="var(--ink)" font-size="11.5" font-weight="600">${escHtml(t("hrObjLbl"))} ${o.idx || (i + 1)}</text>`;
+    });
+    if (h1 && h1.tramos && h1.tramos.length) {
+      const trD = h1.tramos.map(s => `M${sx(s[0]).toFixed(1)} ${sy(s[1]).toFixed(1)}L${sx(s[2]).toFixed(1)} ${sy(s[3]).toFixed(1)}`).join(" ");
+      body += `<path d="${trD}" fill="none" stroke="var(--flow)" stroke-width="1.2" stroke-opacity="0.55"/>`;
+    }
+    cruces.slice(0, 4).forEach(c => {
+      if (c.x0 == null || c.x1 == null || c.y0 == null || c.y1 == null) return;
+      body += `<line x1="${sx(c.x0).toFixed(1)}" y1="${sy(c.y0).toFixed(1)}" x2="${sx(c.x1).toFixed(1)}" y2="${sy(c.y1).toFixed(1)}" stroke="var(--hot)" stroke-width="2.4" stroke-dasharray="5 3"/>`;
+      body += `<circle cx="${sx(c.x1).toFixed(1)}" cy="${sy(c.y1).toFixed(1)}" r="4" fill="var(--hot)"/>`;
+    });
+    body += `<text x="${padL + 8}" y="${padT + 15}" fill="var(--quiet)" font-size="11">${escHtml(state.lang === "en" ? "Top view X-Y · Layer 1 & crossings (mm)" : "Planta X-Y · Capa 1 y cruces (mm)")}</text>`;
+    return `<div class="traj-wrap"><svg class="traj-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${body}</svg>${metaHtml}</div>`;
+  }
+
+  // Alzado X-Z (proyección real de objetos / silueta + cruces verificados del detector 3D)
+  const xs = [], zs = [0];
+  objs.forEach(o => { xs.push(Number(o.x_min), Number(o.x_max)); zs.push(Number(o.z_max || 0)); });
+  perfil.forEach(b => { xs.push(Number(b[1]), Number(b[2])); zs.push(Number(b[0])); });
+  cruces.forEach(c => {
+    if (c.x0 != null) xs.push(Number(c.x0));
+    if (c.x1 != null) xs.push(Number(c.x1));
+    if (c.z0 != null) zs.push(Number(c.z0));
+    if (c.z1 != null) zs.push(Number(c.z1));
+    if (c.z_pieza_sobre != null) zs.push(Number(c.z_pieza_sobre));
+  });
+  if (!xs.length) return "";
+  const minX = Math.min(...xs) - 14, maxX = Math.max(...xs) + 14;
+  const maxZ = Math.max(...zs, 2) * 1.18;
+  const spanX = Math.max(20, maxX - minX);
+  const padL = 50, padR = 22, padT = 24, padB = 30;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const sx = x => padL + ((x - minX) / spanX) * pw;
+  const sz = z => padT + ph - (Math.max(0, z) / maxZ) * ph;
+
+  let svg = `<defs><pattern id="traj-hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="7" stroke="var(--hot)" stroke-width="2" stroke-opacity="0.55"/></pattern></defs>`;
+  const zStep = maxZ <= 12 ? 3 : (maxZ <= 25 ? 5 : Math.ceil(maxZ / 4 / 5) * 5);
+  for (let zv = 0; zv <= maxZ; zv += zStep) {
+    const yy = sz(zv);
+    svg += `<line x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}" stroke="var(--rule)" stroke-width="1"/>`;
+    svg += `<text x="${padL - 7}" y="${(yy + 4).toFixed(1)}" text-anchor="end" fill="var(--quiet)" font-size="11">${Math.round(zv)} mm</text>`;
+  }
+  svg += `<line x1="${padL}" y1="${sz(0).toFixed(1)}" x2="${W - padR}" y2="${sz(0).toFixed(1)}" stroke="var(--outline)" stroke-width="1.5"/>`;
+
+  if (objs.length >= 2) {
+    objs.forEach((o, i) => {
+      const x1 = sx(Number(o.x_min)), x2 = sx(Number(o.x_max));
+      const yTop = sz(Number(o.z_max || 0)), yBot = sz(0);
+      const rw = Math.max(10, x2 - x1), rh = Math.max(4, yBot - yTop);
+      const isFirst = i === 0;
+      svg += `<rect x="${x1.toFixed(1)}" y="${yTop.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="2" fill="${isFirst ? "var(--soft)" : "var(--flow)"}" fill-opacity="${isFirst ? 0.9 : 0.16}" stroke="${isFirst ? "var(--muted)" : "var(--flow)"}" stroke-width="1.5"/>`;
+      svg += `<text x="${(x1 + rw / 2).toFixed(1)}" y="${(yTop + rh / 2 + 2).toFixed(1)}" text-anchor="middle" fill="var(--ink)" font-size="12" font-weight="700">${escHtml(t("hrObjLbl"))} ${o.idx || (i + 1)}</text>`;
+      svg += `<text x="${(x1 + rw / 2).toFixed(1)}" y="${(yTop + rh / 2 + 16).toFixed(1)}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${Number(o.z_max || 0).toFixed(1)} mm</text>`;
+    });
+  } else if (perfil.length) {
+    perfil.forEach(b => {
+      const x1 = sx(Number(b[1])), x2 = sx(Number(b[2])), y = sz(Number(b[0]));
+      svg += `<line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${Math.max(x1 + 3, x2).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--flow)" stroke-width="3" stroke-opacity="0.72"/>`;
+    });
+  } else if (objs.length === 1) {
+    const o = objs[0];
+    const x1 = sx(Number(o.x_min)), x2 = sx(Number(o.x_max)), yTop = sz(Number(o.z_max || 0)), yBot = sz(0);
+    svg += `<rect x="${x1.toFixed(1)}" y="${yTop.toFixed(1)}" width="${Math.max(12, x2 - x1).toFixed(1)}" height="${Math.max(4, yBot - yTop).toFixed(1)}" rx="2" fill="var(--flow)" fill-opacity="0.16" stroke="var(--flow)" stroke-width="1.5"/>`;
+  }
+
+  // Cruces reales verificados por el detector 3D (respeta traslados inclinados y bajadas verticales)
+  if (cruces.length) {
+    const c0 = cruces[0];
+    const z0Tr = c0.z0 != null ? Number(c0.z0) : Number(c0.z1 || 0);
+    const z1Tr = c0.z1 != null ? Number(c0.z1) : z0Tr;
+    const zMinTr = Math.min(z0Tr, z1Tr);
+    const zTopObj = c0.z_pieza_sobre != null ? Number(c0.z_pieza_sobre) : (objs[0] ? Number(objs[0].z_max || 0) : zMinTr);
+    const y0Tr = sz(z0Tr);
+    const y1Tr = sz(z1Tr);
+    const yMinTr = sz(zMinTr);
+    if (objs.length && c0.x1 != null) {
+      const hitObj = objs.find(o => o.id === c0.pieza_sobre) || objs[0];
+      const xMinSeg = Math.min(Number(c0.x0 ?? c0.x1), Number(c0.x1));
+      const xMaxSeg = Math.max(Number(c0.x0 ?? c0.x1), Number(c0.x1));
+      const hx1 = sx(Math.max(Number(hitObj.x_min), xMinSeg));
+      const hx2 = sx(Math.min(Number(hitObj.x_max), xMaxSeg));
+      const hwHatch = Math.max(6, hx2 - hx1);
+      if (zTopObj > zMinTr) {
+        svg += `<rect x="${hx1.toFixed(1)}" y="${sz(zTopObj).toFixed(1)}" width="${hwHatch.toFixed(1)}" height="${Math.max(3, yMinTr - sz(zTopObj)).toFixed(1)}" fill="url(#traj-hatch)" stroke="var(--hot)" stroke-width="1.3"/>`;
+      }
+    }
+    if (c0.x0 != null && c0.x1 != null) {
+      svg += `<line x1="${sx(Number(c0.x0)).toFixed(1)}" y1="${y0Tr.toFixed(1)}" x2="${sx(Number(c0.x1)).toFixed(1)}" y2="${y1Tr.toFixed(1)}" stroke="var(--hot)" stroke-width="2.4" stroke-dasharray="6 4"/>`;
+      svg += `<circle cx="${sx(Number(c0.x1)).toFixed(1)}" cy="${y1Tr.toFixed(1)}" r="4.5" fill="var(--hot)"/>`;
+    }
+    const lblX = Math.min(W - padR - 196, Math.max(padL + 6, c0.x1 != null ? sx(Number(c0.x1)) - 20 : padL + 40));
+    const lblY = Math.max(4, sz(zTopObj) - 24);
+    const hVal = c0.holgura_mm != null ? `${Number(c0.holgura_mm).toFixed(2)} mm` : "";
+    const zEf = (c0.z_pieza_sobre != null && c0.holgura_mm != null) ? (Number(c0.z_pieza_sobre) + Number(c0.holgura_mm)) : zMinTr;
+    const zLbl = Math.abs(z0Tr - z1Tr) >= 0.05 ? `Z ${zEf.toFixed(1)} mm (${z0Tr.toFixed(1)}→${z1Tr.toFixed(1)})` : `Z ${zEf.toFixed(1)} mm`;
+    const badgeTxt = `${zLbl} · ${hVal} (L${c0.linea || ""})`;
+    const badgeW = Math.max(176, Math.min(340, Math.round(badgeTxt.length * 6.9 + 20)));
+    const lblXAdj = Math.min(W - padR - badgeW, Math.max(padL + 6, c0.x1 != null ? sx(Number(c0.x1)) - 20 : padL + 40));
+    svg += `<g transform="translate(${lblXAdj.toFixed(1)}, ${lblY.toFixed(1)})"><rect x="0" y="0" width="${badgeW}" height="20" rx="4" fill="var(--hot-tint)" stroke="var(--hot)"/><text x="${(badgeW / 2).toFixed(1)}" y="13.5" text-anchor="middle" fill="var(--hot)" font-size="11" font-weight="700">${escHtml(badgeTxt)}</text></g>`;
+  }
+
+  // Línea láser horizontal sincronizada con Altura Z
+  if (state.alturaMm != null && isFinite(state.alturaMm) && state.alturaMm >= 0) {
+    const ySel = sz(Number(state.alturaMm));
+    svg += `<line x1="${padL}" y1="${ySel.toFixed(1)}" x2="${W - padR}" y2="${ySel.toFixed(1)}" stroke="var(--brand-blue)" stroke-width="1.3" stroke-dasharray="4 4"/>`;
+    const zTag = `Z = ${Number(state.alturaMm).toFixed(1)} mm${insp && insp.capa_objetivo ? ` · C${insp.capa_objetivo}` : ""}`;
+    svg += `<g transform="translate(${W - padR - 144}, ${Math.max(4, ySel - 22).toFixed(1)})"><rect x="0" y="0" width="142" height="19" rx="4" fill="var(--panel)" stroke="var(--brand-blue)"/><text x="71" y="13" text-anchor="middle" fill="var(--brand-blue)" font-size="11" font-weight="600">${escHtml(zTag)}</text></g>`;
+  }
+
+  svg += `<text x="${padL}" y="14" fill="var(--quiet)" font-size="11">${escHtml(state.lang === "en" ? "Elevation X-Z (mm)" : "Alzado X-Z (mm)")}</text>`;
+  return `<div class="traj-wrap"><svg class="traj-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>${metaHtml}</div>`;
+}
+
+function renderPlotExtrusionTime(capasInsp, insp) {
+  const pts = (capasInsp || []).filter(r => r && r.c != null && r.dt != null && Number(r.dt) > 0);
+  if (!pts.length) return "";
+  const vals = pts.map(p => Number(p.dt));
+  const rawMax = Math.max(...vals, 4);
+  const stepY = rawMax <= 10 ? 2 : (rawMax <= 30 ? 5 : Math.ceil(rawMax / 4 / 5) * 5);
+  const maxY = Math.ceil(rawMax / stepY) * stepY;
+  const W = 780, H = 200;
+  const cMin = Number(pts[0].c), cMax = Number(pts[pts.length - 1].c);
+  const spanC = Math.max(1, cMax - cMin);
+  const xPx = c => ((c - cMin) / spanC) * W;
+  const yPx = v => H - (Math.max(0, v) / maxY) * H;
+  const xPct = c => ((c - cMin) / spanC) * 100;
+  const yPct = v => (1 - Math.max(0, v) / maxY) * 100;
+
+  const traceD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xPx(Number(p.c)).toFixed(1)} ${yPx(Number(p.dt)).toFixed(1)}`).join(" ");
+  const areaD = `${traceD} V${H} H0 Z`;
+  const yTicks = [];
+  for (let v = 0; v <= maxY; v += stepY) yTicks.push(v);
+  const gridD = yTicks.map(v => `M0 ${yPx(v).toFixed(1)}H${W}`).join(" ");
+  const yHtml = yTicks.map(v => `<span class="pl-lbl pl-y" style="top:${yPct(v).toFixed(2)}%">${v}</span>`).join("");
+
+  let inspSvg = "", inspLbl = "";
+  if (insp && insp.disponible && insp.capa_objetivo != null) {
+    const ic = Number(insp.capa_objetivo);
+    const ix = xPx(ic), bx1 = xPx(insp.ventana.capa_desde), bx2 = Math.max(bx1 + 6, xPx(insp.ventana.capa_hasta));
+    inspSvg = `<rect x="${bx1.toFixed(1)}" y="0" width="${(bx2 - bx1).toFixed(1)}" height="${H}" fill="var(--brand-blue)" fill-opacity=".11"/><line x1="${ix.toFixed(1)}" y1="0" x2="${ix.toFixed(1)}" y2="${H}" stroke="var(--brand-blue)" stroke-width="1.6" stroke-dasharray="4 3"/>`;
+    const ixPct = Math.max(12, Math.min(88, xPct(ic)));
+    inspLbl = `<span class="pl-lbl pl-height-lbl mono" style="left:${ixPct.toFixed(2)}%">Z = ${insp.altura_mm.toFixed(1)} mm · C${ic}</span>`;
+  }
+  const unitTxt = state.lang === "en" ? "s (extrusion dt)" : "s (dt extrusión)";
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <path d="${gridD}" fill="none" stroke="var(--rule)"/>
+      ${inspSvg}
+      <path d="${areaD}" fill="var(--flow)" fill-opacity=".12"/>
+      <path d="${traceD}" fill="none" stroke="var(--flow)" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+    </svg>
+    <span class="pl-lbl pl-unit">${escHtml(unitTxt)}</span>
+    ${yHtml}
+    ${inspLbl}
+    <span class="pl-lbl pl-x" style="left:0;transform:none">C${cMin}</span>
+    <span class="pl-lbl pl-x" style="right:0;transform:none">C${cMax}</span>
+  `;
+}
+
 function renderEmptyStage(ctx, m, bloqueo) {
   const imgInfo = ctx.imagen_impresora || {};
   const media = (imgInfo.disponible && imgInfo.data_uri)
@@ -3488,11 +4028,15 @@ function render() {
   document.getElementById("b-lang-en").classList.toggle("active", state.lang === "en");
 
   // Textos del header y menú Opciones
+  const verEl = document.getElementById("brand-version");
+  if (verEl) verEl.textContent = `v${DATOS.version || "0.4.0"}`;
   document.getElementById("lbl-open-gcode").textContent = t("openGcode");
   document.getElementById("lbl-options").textContent = t("optionsBtn");
   document.getElementById("lbl-opt-prof").textContent = t("optProf");
   document.getElementById("lbl-opt-csv").textContent = t("optCsv");
   document.getElementById("lbl-opt-csv-sub").textContent = t("optCsvSub");
+  const dockOptLbl = document.getElementById("lbl-opt-dock");
+  if (dockOptLbl) dockOptLbl.textContent = t("optDock");
   document.getElementById("lbl-opt-comm").textContent = t("optComm");
   document.getElementById("lbl-opt-demo").textContent = t("optDemo");
   document.getElementById("lbl-opt-demo-sub").textContent = t("optDemoSub");
@@ -3534,6 +4078,14 @@ function render() {
   const durTxt = fmtDurShort(ctx.duracion_planeada_s);
   document.getElementById("hw-time-wrap").classList.toggle("hidden", !durTxt);
   document.getElementById("hw-time").textContent = durTxt || "";
+
+  const diffEl = document.getElementById("hw-diff-chip");
+  const diffAnt = (DATOS.resumen_tarjetita || {}).diff_anterior || null;
+  if (diffEl) {
+    const showDiff = !!(diffAnt && diffAnt.disponible);
+    diffEl.classList.toggle("hidden", !showDiff);
+    if (showDiff) diffEl.textContent = state.lang === "en" ? (diffAnt.texto_en || diffAnt.texto_es || "") : (diffAnt.texto_es || "");
+  }
 
   // Determinar hallazgos vs datos faltantes (R04: usa fuente común dinámica avisosEfectivos)
   const avisosAll = avisosEfectivos(m, mg);
@@ -3591,9 +4143,15 @@ function render() {
           ? (state.lang === "en" ? `${mHolg[1]} mm interference` : `${mHolg[1]} mm interferencia`)
           : (state.lang === "en" ? `${mHolg[1]} mm clearance` : `${mHolg[1]} mm holgura`))
       : (state.lang === "en" ? "Interference risk" : "Posible interferencia");
-    const detTrSinDup = String(bloqueoTraslado.detalle || "").replace(/\s*Recomendación:.*$/i, "");
+    const detTrSinDup = String(bloqueoTraslado.detalle || "").replace(/\s*(?:Recomendación:|Si el trabajo lo permite,).*$/i, "");
     findingHtml = escHtml(traducirTextoDinamico(detTrSinDup));
-    adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
+    const actOrcaTr = bloqueoTraslado.accion_orca || bn.accion_orca || null;
+    const advTrTxt = actOrcaTr
+      ? (state.lang === "en"
+          ? `Switch ${actOrcaTr.ajuste_en || "Print sequence"} to «${actOrcaTr.a_en || "By layer"}» or re-space objects.`
+          : `Cambia ${actOrcaTr.ajuste_es || "Secuencia de impresión"} a «${actOrcaTr.a_es || "Por capa"}» o reordena la placa.`)
+      : traducirTextoDinamico(bn.accion || "");
+    adviceHtml = `${SVG_IC.advice}<span>${escHtml(advTrTxt)}</span>`;
   } else if (tieneVernier) {
     const isErr = bn.severidad === "ROJO";
     statusCls = isErr ? "" : "info";
@@ -3702,15 +4260,26 @@ function render() {
     findingHtml = escHtml(traducirTextoDinamico(p0.detalle || ""));
     adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
   } else {
-    statusCls = esSoloPerfil ? "info" : "ok";
-    statusIc = esSoloPerfil ? SVG_IC.info : SVG_IC.ok;
-    statusTxt = esSoloPerfil ? t("statusProfile") : t("statusOk");
-    heroTitle = esSoloPerfil ? t("heroProfileOk") : t("heroOkTitle");
-    heroBadge = "OK";
-    heroBadgeCls = "ok";
+    const seqNoEval = faltantesAvisos.some(a => a.codigo === "SECUENCIA_NO_DECLARADA");
+    const slotsSinLimHero = !esSoloPerfil && ((gFlow.slots_sin_limite_flujo || []).length > 0);
+    const revParcial = !esSoloPerfil && (seqNoEval || slotsSinLimHero);
+    statusCls = esSoloPerfil ? "info" : (revParcial ? "warn" : "ok");
+    statusIc = esSoloPerfil ? SVG_IC.info : (revParcial ? SVG_IC.warn : SVG_IC.ok);
+    statusTxt = esSoloPerfil ? t("statusProfile") : (revParcial ? (state.lang === "en" ? "PARTIAL CHECK" : "REVISIÓN PARCIAL") : t("statusOk"));
+    heroTitle = esSoloPerfil ? t("heroProfileOk") : (revParcial ? (state.lang === "en" ? "No conflicts found · incomplete data" : "Sin conflictos · revisión parcial") : t("heroOkTitle"));
+    heroBadge = revParcial ? (state.lang === "en" ? "Partial" : "Parcial") : "OK";
+    heroBadgeCls = revParcial ? "warn" : "ok";
     if (esSoloPerfil) {
       findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
       adviceHtml = `${SVG_IC.advice}<span>${t("adviceProfileOk")}</span>`;
+    } else if (revParcial) {
+      const motParts = [];
+      if (seqNoEval) motParts.push(state.lang === "en" ? "print sequence not declared (travels not evaluable)" : "secuencia de impresión no declarada (traslados no evaluables)");
+      if (slotsSinLimHero) motParts.push(state.lang === "en" ? "active filament without volumetric flow cap" : "filamento activo sin límite volumétrico declarado");
+      findingHtml = escHtml(
+        (state.lang === "en" ? "Could not evaluate completely: " : "No se pudo evaluar por completo: ") + motParts.join(" · ") + "."
+      );
+      adviceHtml = `${SVG_IC.advice}<span>${escHtml(state.lang === "en" ? "Check the Not set panel and Preview before printing." : "Revisa el panel Sin declarar y Previsualización antes de imprimir.")}</span>`;
     } else if (flujoTopado) {
       const nTop = Number(gFlow.capas_topadas_total || 0);
       findingHtml = t("findingFlowCappedTpl")
@@ -3787,14 +4356,67 @@ function render() {
     if (inM && document.activeElement !== inM && Number(inM.value) !== state.marginPct) inM.value = String(state.marginPct);
   }
 
-  // Selector de gráfica (cuando hay CSV térmico + curva de flujo o escalones)
+  // Selector de gráfica (2 pestañas v0.4: Trayectorias | Flujo y tiempo, + sub-toggle de eje único)
+  const geomTray = DATOS.geometria_trayectorias || {};
+  const tieneGeom = !esSoloPerfil && !!(geomTray.disponible && ((geomTray.objetos && geomTray.objetos.length) || (geomTray.perfil_xz && geomTray.perfil_xz.length)));
+  const tieneDt = !esSoloPerfil && (DATOS.capas_inspeccion || []).some(r => r && r.dt != null && Number(r.dt) > 0);
+  const tabStage = resolverStageTab();
+  const stageBar = document.getElementById("stage-bar");
+  const showStageBar = !esSoloPerfil && !tieneVernier && (tieneGeom || tieneFlow || tieneDt);
+  if (stageBar) {
+    stageBar.classList.toggle("hidden", !showStageBar);
+    if (showStageBar) {
+      const bTraj = document.getElementById("st-traj");
+      const bFlow = document.getElementById("st-flow");
+      const dotTraj = bloqueoTraslado ? `<span class="stage-dot"></span>` : "";
+      const dotFlow = (!bloqueoTraslado && !hallazgosAll.length) ? `<span class="stage-dot ok"></span>` : "";
+      bTraj.innerHTML = `${dotTraj}${escHtml(t("stageTraj"))}`;
+      bFlow.innerHTML = `${dotFlow}${escHtml(t("stageFlow"))}`;
+      bTraj.classList.toggle("hidden", !tieneGeom);
+      bTraj.classList.toggle("active", tabStage === "traj");
+      bFlow.classList.toggle("active", tabStage !== "traj");
+      bTraj.setAttribute("aria-selected", String(tabStage === "traj"));
+      bFlow.setAttribute("aria-selected", String(tabStage !== "traj"));
+
+      const scaleEl = document.getElementById("scale-note");
+      if (scaleEl) {
+        const showScale = tabStage === "traj" && state.trajProj === "xz";
+        scaleEl.classList.toggle("hidden", !showScale);
+        scaleEl.textContent = t("scaleMag");
+      }
+      const subPills = document.getElementById("stage-sub-pills");
+      const subA = document.getElementById("sub-a");
+      const subB = document.getElementById("sub-b");
+      if (subPills && subA && subB) {
+        if (tabStage === "traj") {
+          subPills.classList.remove("hidden");
+          subA.textContent = t("projXZ");
+          subB.textContent = t("projXY");
+          subA.classList.toggle("active", state.trajProj === "xz");
+          subB.classList.toggle("active", state.trajProj === "xy");
+        } else if (tieneFlow && tieneDt && state.chartMode !== "thermal") {
+          subPills.classList.remove("hidden");
+          subA.textContent = t("subFlow");
+          subB.textContent = t("subDt");
+          subA.classList.toggle("active", state.flowSub !== "dt");
+          subB.classList.toggle("active", state.flowSub === "dt");
+        } else {
+          subPills.classList.add("hidden");
+        }
+      }
+    }
+  }
+
   const canToggleChart = tieneTerm && (tieneFlow || tieneVernier);
   const cmPills = document.getElementById("chart-mode-pills");
   cmPills.classList.toggle("hidden", !canToggleChart);
   let modoGraf = "empty";
   if (tieneTerm && state.chartMode === "thermal") modoGraf = "thermal";
   else if (tieneVernier) modoGraf = "steps";
+  else if (showStageBar && tabStage === "traj" && tieneGeom) modoGraf = "traj";
+  else if (showStageBar && state.flowSub === "dt" && tieneDt) modoGraf = "dt";
   else if (tieneFlow) modoGraf = "flow";
+  else if (tieneGeom) modoGraf = "traj";
   else if (tieneTerm) modoGraf = "thermal";
 
   if (canToggleChart) {
@@ -3810,7 +4432,11 @@ function render() {
   const figEl = document.getElementById("plot-figure");
   const plotBox = document.getElementById("plot-box");
   figEl.classList.toggle("is-empty", modoGraf === "empty");
-  if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow, insp);
+  figEl.classList.toggle("is-traj", modoGraf === "traj");
+  figEl.classList.toggle("is-staged", showStageBar && modoGraf !== "traj" && modoGraf !== "empty");
+  if (modoGraf === "traj") plotBox.innerHTML = renderPlotTrajectories(geomTray, insp);
+  else if (modoGraf === "dt") plotBox.innerHTML = renderPlotExtrusionTime(DATOS.capas_inspeccion || [], insp);
+  else if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow, insp);
   else if (modoGraf === "thermal") plotBox.innerHTML = renderPlotThermal(gTerm, insp);
   else if (modoGraf === "steps") plotBox.innerHTML = renderPlotSteps(pr, m);
   else plotBox.innerHTML = renderEmptyStage(ctx, m, bloqueo);
@@ -3823,7 +4449,9 @@ function render() {
     if (mostrarTriangulo) {
       const focoMed = document.activeElement && document.activeElement.id === "measured-flow-in";
       const prevSel = focoMed ? document.activeElement.selectionStart : null;
-      const valDecl = mg.declarado != null ? `${fmt(mg.declarado)} mm³/s` : "—";
+      const valDecl = mg.limNoComp
+        ? (state.lang === "en" ? "Not comparable" : "No comparable")
+        : (mg.declarado != null ? `${fmt(mg.declarado)} mm³/s` : "—");
       const pctTxt = mg.pctCerca != null ? ` · ${mg.pctCerca}${state.lang === "en" ? "%" : " %"} ${t("mtNearCap")}` : "";
       const p98Txt = mg.gcodeP98 != null ? `P98 ${fmt(mg.gcodeP98)}` : "";
       const maxDiff = mg.gcodeMax != null && (mg.gcodeP98 == null || Math.abs(mg.gcodeMax - mg.gcodeP98) >= 0.1);
@@ -3839,7 +4467,11 @@ function render() {
       } else if (mg.margenPct != null) {
         const dCls = (mg.margenPct < 0 || mg.maxExcedeMedido) ? "is-hot" : ((mg.margenPct < 10 || mg.maxExcedeTechoOp) ? "is-warn" : "");
         const maxWarn = mg.maxExcedeMedido ? (state.lang === "en" ? " · Max > cap" : " · Máx > tope") : "";
-        deltaHtml = `<span class="mt-item"><span>${escHtml(t("mtMargin"))} @ ${mg.objetivoPct}%:</span><strong class="mt-delta mono ${dCls}">${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}${state.lang === "en" ? "%" : " %"}${escHtml(maxWarn)}</strong><span class="origin-tag is-derived">${escHtml(t("originDerived"))}</span><span class="conv-note">${escHtml(t("convEditable"))}</span></span>`;
+        const eqTxt = (mg.medido != null && mg.techoOp != null && mg.gcodePico != null)
+          ? `${Number(mg.medido).toFixed(2)} × ${mg.objetivoPct}% = ${Number(mg.techoOp).toFixed(2)} mm³/s → (${Number(mg.techoOp).toFixed(2)} − ${Number(mg.gcodePico).toFixed(2)}) / ${Number(mg.techoOp).toFixed(2)} = ${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}%`
+          : "";
+        const eqHtml = eqTxt ? `<details class="formula-details"><summary>${escHtml(t("formulaBtn"))}</summary><div class="formula-eq mono">${escHtml(eqTxt)}</div></details>` : "";
+        deltaHtml = `<span class="mt-item"><span>${escHtml(t("mtMargin"))} @ ${mg.objetivoPct}%:</span><strong class="mt-delta mono ${dCls}">${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}${state.lang === "en" ? "%" : " %"}${escHtml(maxWarn)}</strong><span class="origin-tag is-derived">${escHtml(t("originDerived"))}</span><span class="conv-note">${escHtml(t("convEditable"))}</span></span>${eqHtml}`;
       }
       if (!focoMed) {
         mtEl.innerHTML =
@@ -3880,7 +4512,10 @@ function render() {
       if (document.activeElement !== inH) inH.value = state.alturaMm != null ? state.alturaMm.toFixed(1) : "";
     }
     const origEl = document.getElementById("height-origin");
-    if (origEl) origEl.textContent = t("originMeasured");
+    if (origEl) {
+      origEl.classList.toggle("hidden", state.alturaMm == null);
+      origEl.textContent = tieneVernier ? t("originMeasured") : t("originSelected");
+    }
     const clrBtn = document.getElementById("height-clear");
     if (clrBtn) {
       clrBtn.classList.toggle("hidden", state.alturaMm == null);
@@ -3919,6 +4554,38 @@ function render() {
   hint.textContent = t("hintPaste");
   const actRow = document.getElementById("actions-row");
   if (actRow) actRow.classList.toggle("hidden", !bloqueo && !conTope);
+
+  // Columna derecha: Tarjeta prioritaria «Qué revisar en OrcaSlicer» (v0.4)
+  const secOrcaAct = document.getElementById("sec-orca-action");
+  const hrOrcaAct = document.getElementById("hr-orca-action");
+  const avisoHeroObj = hallazgosAll.find(a => a.codigo === heroAvisoCodigo) || hallazgosAll[0] || null;
+  const accionOrca = (avisoHeroObj && avisoHeroObj.accion_orca) || bn.accion_orca || null;
+  const showOrcaAct = !!(accionOrca && !esSoloPerfil && (bloqueo || bloqueoTraslado || hallazgosAll.length > 0));
+  if (secOrcaAct && hrOrcaAct) {
+    secOrcaAct.classList.toggle("hidden", !showOrcaAct);
+    hrOrcaAct.classList.toggle("hidden", !showOrcaAct);
+    if (showOrcaAct) {
+      const isEn = state.lang === "en";
+      document.getElementById("lbl-orca-action").textContent = t("orcaActionH");
+      const origAct = document.getElementById("orig-orca-action");
+      if (origAct) origAct.textContent = etiquetaOrigen((avisoHeroObj && avisoHeroObj.origen) || "G-CODE");
+      const esWarnAct = !(avisoHeroObj && avisoHeroObj.severidad === "ROJO");
+      document.getElementById("box-orca-action").innerHTML = `
+        <div class="orca-action-card${esWarnAct ? " is-warn" : ""}">
+          <div class="orca-action-lead">${escHtml(isEn ? (accionOrca.lead_en || accionOrca.lead_es) : accionOrca.lead_es)}</div>
+          <div class="orca-path-box mono">${escHtml(isEn ? (accionOrca.ruta_en || accionOrca.ruta_es) : accionOrca.ruta_es)}</div>
+          <div class="orca-setting-row">
+            <span class="orca-setting-name">${escHtml(isEn ? (accionOrca.ajuste_en || accionOrca.ajuste_es) : accionOrca.ajuste_es)}</span>
+            <span class="orca-setting-val">
+              <span class="orca-val-old">${escHtml(isEn ? (accionOrca.de_en || accionOrca.de_es) : accionOrca.de_es)}</span>
+              <span>→</span>
+              <span class="orca-val-new">${escHtml(isEn ? (accionOrca.a_en || accionOrca.a_es) : accionOrca.a_es)}</span>
+            </span>
+          </div>
+          <div class="orca-action-note">${escHtml(isEn ? (accionOrca.nota_en || accionOrca.nota_es) : accionOrca.nota_es)}</div>
+        </div>`;
+    }
+  }
 
   // Columna derecha: Qué cambió cerca de X mm (inspección asimétrica en vivo + selector de objeto)
   const secHr = document.getElementById("sec-height-report");
@@ -4007,8 +4674,18 @@ function render() {
     }
   }
 
-  // Columna derecha: Sin declarar (cámara, material boquilla si falta)
+  // Columna derecha: Sin declarar (cámara, material boquilla y slots activos sin límite de flujo)
   const filasMissing = [];
+  (gFlow.slots_sin_limite_flujo || []).forEach(sl => {
+    const obsV = sl.flujo_max_observado_mm3s != null ? `${Number(sl.flujo_max_observado_mm3s).toFixed(1)} mm³/s` : "—";
+    const titSl = state.lang === "en"
+      ? `${t("slotNoLimTitle")} ${sl.slot} · ${t("slotNoLimSub")}`
+      : `${t("slotNoLimTitle")} ${sl.slot} · ${t("slotNoLimSub")}`;
+    const detSl = state.lang === "en"
+      ? `Observed peak ${obsV} has no declared profile cap to compare against.`
+      : `Pico observado ${obsV} sin tope comparable en el perfil.`;
+    filasMissing.push(`<li>${SVG_IC.missing}<span class="item-name">${escHtml(titSl)}</span><p class="detail">${escHtml(detSl)}</p></li>`);
+  });
   faltantesAvisos.forEach(a => {
     const fam = ctx.familia_material || "ASA";
     const tit = a.codigo === "CAMARA_NO_DEFINIDA"
@@ -4025,6 +4702,17 @@ function render() {
   document.getElementById("list-missing").innerHTML = filasMissing.length
     ? filasMissing.join("")
     : `<li class="is-ok">${SVG_IC.ok}<span class="item-name" style="color:var(--muted);">${escHtml(t("missingEmpty"))}</span></li>`;
+
+  // v0.4: colapsar secciones vacías cuando ya hay contenido prioritario en el panel derecho (cero espacio muerto)
+  const hayContextoDerecho = showOrcaAct || !!(insp && insp.disponible) || filasTel.length > 0;
+  const ocultarFindings = hayContextoDerecho && todosAside.length === 0;
+  const ocultarMissing = hayContextoDerecho && filasMissing.length === 0;
+  const secF = document.getElementById("sec-findings");
+  const hrF = document.getElementById("hr-findings");
+  const secM = document.getElementById("sec-missing");
+  if (secF) secF.classList.toggle("hidden", ocultarFindings);
+  if (secM) secM.classList.toggle("hidden", ocultarMissing);
+  if (hrF) hrF.classList.toggle("hidden", ocultarFindings || ocultarMissing);
 
   // Parámetros físicos al pie de la columna derecha (oculta vacíos para no contradecir "Sin declarar: 0")
   const cods = new Set(avisosAll.map(a => a.codigo));

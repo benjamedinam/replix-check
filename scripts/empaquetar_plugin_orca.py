@@ -27,6 +27,7 @@ MODULOS_EN_ORDEN = (
     "diagnostico_cuello.py",
     "casos_taller.py",
     "reporte_html.py",
+    "panel_dock.py",
     "plugin_orca.py",
 )
 

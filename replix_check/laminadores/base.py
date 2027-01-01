@@ -518,16 +518,18 @@ def leer_metadatos_lineas(
 
     flujos_slots_opt = _parsear_lista_floats_opcional(ajustes_seguros.get("filament_max_volumetric_speed"))
     flujos_slots = [v if v is not None else 0.0 for v in flujos_slots_opt]
-    flujo_max_perfil = primer_numero(ajustes_seguros.get("filament_max_volumetric_speed"))
+    flujo_max_perfil: float | None = None
     flujo_es_min_multislot = False
     if slots_usados and flujos_slots:
         usados_flujos = [flujos_slots[i] for i in slots_usados if i < len(flujos_slots) and flujos_slots[i] > 0]
         if usados_flujos:
             flujo_max_perfil = min(usados_flujos)
             flujo_es_min_multislot = len(slots_usados) > 1 and len(set(usados_flujos)) > 1
-    elif len(flujos_slots_opt) > 1:
+    else:
         positivos = [v for v in flujos_slots_opt if v is not None and v > 0]
-        flujo_es_min_multislot = len(set(positivos)) > 1
+        if positivos:
+            flujo_max_perfil = positivos[0]
+            flujo_es_min_multislot = len(set(positivos)) > 1
 
     materiales_lista = [
         t.strip().strip('"').strip("'")
@@ -587,6 +589,8 @@ def leer_metadatos_lineas(
         "fan_min_pct": _valor_slot_float("fan_min_speed"),
         "fan_max_pct": _valor_slot_float("fan_max_speed"),
         "retraccion_mm": retraccion,
+        "brim_type": limpiar_texto_valor(ajustes_seguros.get("brim_type")) or None,
+        "brim_width_mm": primer_numero(ajustes_seguros.get("brim_width")),
         "colores_filamento": extraer_colores_filamento(ajustes_seguros),
         "claves_ocultadas": ocultadas,
     }

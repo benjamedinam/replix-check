@@ -22,7 +22,248 @@ from replix_check.laminadores.base import normalizar_material_boquilla
 from replix_check.laminadores.orca_pruebas import UNIDAD_POR_TIPO_PRUEBA
 from replix_check.telemetria_csv import alinear_telemetria_con_capas
 
-VERSION_MOTOR = "0.3.0"
+VERSION_MOTOR = "0.4.0"
+
+_RUTAS_ORCA: dict[str, dict[str, str]] = {
+    "TRASLADO_BAJO_POR_OBJETO": {
+        "lead_es": "Si el trabajo lo permite, prueba imprimir por capa.",
+        "lead_en": "If the job allows it, try printing by layer.",
+        "ruta_es": "Proceso › Otros › Ajustes especiales",
+        "ruta_en": "Process › Others › Special mode",
+        "ajuste_es": "Secuencia de impresión",
+        "ajuste_en": "Print sequence",
+        "de_es": "Por objeto",
+        "a_es": "Por capa",
+        "de_en": "By object",
+        "a_en": "By layer",
+        "nota_es": "Vuelve a laminar y revisa los desplazamientos en Previsualización. Si necesitas mantener Por objeto, revisa distribución, orden y traslados entre piezas.",
+        "nota_en": "Re-slice and check travels in Preview. If you need to keep By object, review part spacing, print order, and travels.",
+        "corto_es": "Cambia a Por capa · Proceso › Otros",
+        "corto_en": "Switch to By layer · Process › Others",
+        "icono": "collision",
+    },
+    "BOQUILLA_LATON_ABRASIVO": {
+        "lead_es": "Revisa si tu boquilla física admite material abrasivo.",
+        "lead_en": "Check whether your installed nozzle supports abrasive filament.",
+        "ruta_es": "Impresora › Extrusor › Información básica",
+        "ruta_en": "Printer › Extruder › Basic information",
+        "ajuste_es": "Tipo de boquilla",
+        "ajuste_en": "Nozzle type",
+        "de_es": "Latón",
+        "a_es": "Acero endurecido",
+        "de_en": "Brass",
+        "a_en": "Hardened steel",
+        "nota_es": "Instala una boquilla de acero endurecido (o carburo) y actualiza el perfil antes de laminar.",
+        "nota_en": "Install a hardened steel (or carbide) nozzle and update the printer profile before slicing.",
+        "corto_es": "Cambia a acero endurecido · Extrusor",
+        "corto_en": "Switch to hardened steel · Extruder",
+        "icono": "nozzle",
+    },
+    "DISCREPANCIA_BOQUILLA_PERFIL": {
+        "lead_es": "Confirma la boquilla instalada y vuelve a laminar.",
+        "lead_en": "Confirm the installed nozzle and re-slice.",
+        "ruta_es": "Impresora › Extrusor",
+        "ruta_en": "Printer › Extruder",
+        "ajuste_es": "Diámetro / material de boquilla",
+        "ajuste_en": "Nozzle diameter / type",
+        "de_es": "G-code",
+        "a_es": "Perfil activo",
+        "de_en": "G-code",
+        "a_en": "Active profile",
+        "nota_es": "El G-code no coincide con la boquilla declarada en tu perfil actual.",
+        "nota_en": "The G-code nozzle does not match your active OrcaSlicer profile.",
+        "corto_es": "Confirma boquilla y vuelve a laminar",
+        "corto_en": "Confirm nozzle and re-slice",
+        "icono": "nozzle",
+    },
+    "VENTILADOR_ALTO_TECNICO": {
+        "lead_es": "Reduce el enfriamiento constante en capas normales.",
+        "lead_en": "Lower constant part cooling on standard layers.",
+        "ruta_es": "Filamento › Refrigeración › Velocidad del ventilador",
+        "ruta_en": "Filament › Cooling › Part cooling fan",
+        "ajuste_es": "Velocidad del ventilador",
+        "ajuste_en": "Fan speed",
+        "de_es": "Alto",
+        "a_es": "≤ 35 %",
+        "de_en": "High",
+        "a_en": "≤ 35%",
+        "nota_es": "Conserva enfriamiento mayor sólo para puentes o voladizos pronunciados.",
+        "nota_en": "Keep higher fan speeds limited to bridges or steep overhangs.",
+        "corto_es": "Bájalo a ≤ 35 % · Refrigeración",
+        "corto_en": "Lower to ≤ 35% · Cooling",
+        "icono": "fan",
+    },
+    "VENTILADOR_APAGADO_PLA": {
+        "lead_es": "Activa el ventilador de capa para PLA.",
+        "lead_en": "Enable part cooling fan for PLA.",
+        "ruta_es": "Filamento › Refrigeración › Velocidad del ventilador",
+        "ruta_en": "Filament › Cooling › Part cooling fan",
+        "ajuste_es": "Velocidad del ventilador",
+        "ajuste_en": "Fan speed",
+        "de_es": "0 %",
+        "a_es": "60–100 %",
+        "de_en": "0%",
+        "a_en": "60–100%",
+        "nota_es": "En PLA el enfriamiento ayuda a sostener voladizos y puentes.",
+        "nota_en": "Cooling helps PLA hold bridges and overhangs cleanly.",
+        "corto_es": "Activa ventilador · Refrigeración",
+        "corto_en": "Enable cooling fan · Cooling",
+        "icono": "fan",
+    },
+    "SALTO_TERMICO_C1_C2": {
+        "lead_es": "Acerca la temperatura de la capa 1 a la del cuerpo.",
+        "lead_en": "Bring layer 1 and body nozzle temperatures closer.",
+        "ruta_es": "Filamento › Temperatura de impresión",
+        "ruta_en": "Filament › Print temperature",
+        "ajuste_es": "Diferencia Capa 1 → cuerpo",
+        "ajuste_en": "Layer 1 → body delta",
+        "de_es": "≥ 20 °C",
+        "a_es": "< 20 °C",
+        "de_en": "≥ 20 °C",
+        "a_en": "< 20 °C",
+        "nota_es": "Un salto menor evita que las primeras capas del cuerpo extruyan mientras el hotend sigue bajando.",
+        "nota_en": "A smaller delta avoids extruding early body layers while the hotend is still cooling down.",
+        "corto_es": "Reduce salto < 20 °C · Temperatura",
+        "corto_en": "Keep delta < 20 °C · Temperature",
+        "icono": "temp",
+    },
+    "CAMA_FRIA_MATERIAL_TECNICO": {
+        "lead_es": "Sube la temperatura de cama según el material.",
+        "lead_en": "Raise bed temperature for this polymer.",
+        "ruta_es": "Filamento › Filamento › Temperatura de cama",
+        "ruta_en": "Filament › Filament › Bed temperature",
+        "ajuste_es": "Cama",
+        "ajuste_en": "Bed temp",
+        "de_es": "≤ 50 °C",
+        "a_es": "Según ficha",
+        "de_en": "≤ 50 °C",
+        "a_en": "Per datasheet",
+        "nota_es": "Comprueba la hoja técnica del filamento para tu placa de impresión.",
+        "nota_en": "Check the filament datasheet for your build plate.",
+        "corto_es": "Sube temp. de cama · Filamento",
+        "corto_en": "Raise bed temp · Filament",
+        "icono": "temp",
+    },
+    "PLA_CAMA_ALTA_MULTIMATERIAL": {
+        "lead_es": "Confirma qué material toca la cama y el uso del PLA.",
+        "lead_en": "Confirm which material prints layer 1 and how PLA is used.",
+        "ruta_es": "Filamento › Temperatura de cama / Soporte",
+        "ruta_en": "Filament › Bed temperature / Support",
+        "ajuste_es": "Cama para PLA",
+        "ajuste_en": "Bed for PLA",
+        "de_es": "≥ 75 °C",
+        "a_es": "55–65 °C",
+        "de_en": "≥ 75 °C",
+        "a_en": "55–65 °C",
+        "nota_es": "Si el PLA sólo es interfaz de soporte, verifica la purga y la ventilación de la cámara.",
+        "nota_en": "If PLA is support-interface only, verify purge and chamber ventilation.",
+        "corto_es": "Revisa cama ≥ 75 °C con PLA",
+        "corto_en": "Check ≥ 75 °C bed with PLA",
+        "icono": "temp",
+    },
+    "CAPA_EXCEDE_BOQUILLA": {
+        "lead_es": "Reduce la altura de capa por debajo del 75 % de la boquilla.",
+        "lead_en": "Lower layer height to ≤ 75% of nozzle diameter.",
+        "ruta_es": "Proceso › Calidad › Altura de capa",
+        "ruta_en": "Process › Quality › Layer height",
+        "ajuste_es": "Altura de capa",
+        "ajuste_en": "Layer height",
+        "de_es": "> 90 %",
+        "a_es": "≤ 75 %",
+        "de_en": "> 90%",
+        "a_en": "≤ 75%",
+        "nota_es": "Capas mayores al 80–90 % de la boquilla reducen el área de contacto entre cordones.",
+        "nota_en": "Layers above 80–90% of nozzle diameter reduce inter-layer contact area.",
+        "corto_es": "Baja altura de capa · Calidad",
+        "corto_en": "Lower layer height · Quality",
+        "icono": "layers",
+    },
+    "CAPA_ALTA_BOQUILLA": {
+        "lead_es": "Revisa si puedes bajar la altura de capa a ≤ 75 %.",
+        "lead_en": "Check if you can lower layer height to ≤ 75%.",
+        "ruta_es": "Proceso › Calidad › Altura de capa",
+        "ruta_en": "Process › Quality › Layer height",
+        "ajuste_es": "Altura de capa",
+        "ajuste_en": "Layer height",
+        "de_es": "> 75 %",
+        "a_es": "≤ 75 %",
+        "de_en": "> 75%",
+        "a_en": "≤ 75%",
+        "nota_es": "En piezas funcionales una capa ≤ 75 % mejora el aplastamiento entre capas.",
+        "nota_en": "For structural parts, ≤ 75% improves bead squishing between layers.",
+        "corto_es": "Revisa altura de capa · Calidad",
+        "corto_en": "Check layer height · Quality",
+        "icono": "layers",
+    },
+    "FLUJO_SOBRE_LIMITE_PERFIL": {
+        "lead_es": "Reduce la velocidad o revisa el límite por slot activo.",
+        "lead_en": "Lower speed or check each active slot's volumetric cap.",
+        "ruta_es": "Filamento › Velocidad volumétrica máxima",
+        "ruta_en": "Filament › Max volumetric speed",
+        "ajuste_es": "Límite volumétrico / Velocidad",
+        "ajuste_en": "Volumetric cap / Speed",
+        "de_es": "Excedido",
+        "a_es": "Dentro de límite",
+        "de_en": "Exceeded",
+        "a_en": "Within limit",
+        "nota_es": "Comprueba que ningún script de posprocesado altere las velocidades F.",
+        "nota_en": "Verify no post-processing script overrides F feedrates.",
+        "corto_es": "Baja velocidad o revisa límite",
+        "corto_en": "Lower speed or check cap",
+        "icono": "flow",
+    },
+    "FLUJO_MAX_EXCEDE_MEDIDO": {
+        "lead_es": "Reduce la velocidad para respetar tu tope medido.",
+        "lead_en": "Lower speed to stay within your measured cap.",
+        "ruta_es": "Filamento › Velocidad volumétrica máxima",
+        "ruta_en": "Filament › Max volumetric speed",
+        "ajuste_es": "Velocidad volumétrica máx.",
+        "ajuste_en": "Max volumetric speed",
+        "de_es": "Sobre tu prueba",
+        "a_es": "≤ tu objetivo",
+        "de_en": "Above test",
+        "a_en": "≤ target cap",
+        "nota_es": "El pico del G-code supera tu techo medido con vernier.",
+        "nota_en": "G-code peak flow exceeds your measured caliper ceiling.",
+        "corto_es": "Reduce flujo a tu techo medido",
+        "corto_en": "Lower flow to measured cap",
+        "icono": "flow",
+    },
+    "PA_ALTO_POSIBLE_BOWDEN": {
+        "lead_es": "Confirma si la impresora es extrusor directo o Bowden.",
+        "lead_en": "Confirm whether the printer is direct drive or Bowden.",
+        "ruta_es": "Filamento › Filamento › Presión de avance",
+        "ruta_en": "Filament › Filament › Pressure advance",
+        "ajuste_es": "Pressure Advance",
+        "ajuste_en": "Pressure Advance",
+        "de_es": "> 0.12",
+        "a_es": "0.02–0.08 (directo)",
+        "de_en": "> 0.12",
+        "a_en": "0.02–0.08 (direct)",
+        "nota_es": "En extrusor directo un PA alto puede abrir huecos en esquinas.",
+        "nota_en": "High PA on direct drive can leave corner gaps.",
+        "corto_es": "Revisa Pressure Advance · Filamento",
+        "corto_en": "Check Pressure Advance · Filament",
+        "icono": "flow",
+    },
+    "TRASLADOS_COBERTURA_PARCIAL": {
+        "lead_es": "Revisa los traslados en Previsualización antes de imprimir.",
+        "lead_en": "Inspect travels in Preview before printing.",
+        "ruta_es": "Previsualización › Tipo de línea › Traslados",
+        "ruta_en": "Preview › Line Type › Travel",
+        "ajuste_es": "Revisión manual",
+        "ajuste_en": "Manual check",
+        "de_es": "Cobertura parcial",
+        "a_es": "Verificado",
+        "de_en": "Partial coverage",
+        "a_en": "Verified",
+        "nota_es": "El archivo superó 250,000 segmentos del mapa geométrico; los últimos traslados no se comprobaron.",
+        "nota_en": "File exceeded the 250,000-segment map cap; later travels were not checked.",
+        "corto_es": "Revisa traslados en Preview",
+        "corto_en": "Check travels in Preview",
+        "icono": "collision",
+    },
+}
 
 # Constantes con nombre (alineadas con core/analisis_capas.py y decisiones v0.1)
 FACTOR_CALIDAD = 0.70
@@ -297,27 +538,26 @@ def diagnosticar(
         primero = lista_tr[0]
         tras_cc = " tras cambio de filamento" if primero.get("cambio_color") else ""
         n_tr = len(lista_tr)
-        nota_zhop = (
-            f" Recomendación: eleva Z-hop adicional al menos +{z_hop_adic:.2f} mm, vuelve a laminar y verifica la trayectoria."
-            if z_hop_adic is not None
-            else " Recomendación: aumenta Z-hop, vuelve a laminar y verifica la trayectoria."
+        nota_acc = (
+            " Si el trabajo lo permite, prueba cambiar Secuencia de impresión de Por objeto a Por capa (Proceso › Otros › Ajustes especiales) "
+            "o revisa distribución, orden y traslados en Previsualización."
         )
         if peor_h is not None and peor_h < 0.0:
             pref_tr = (
-                f"1 traslado presenta posible interferencia ({peor_h:.2f} mm) contra una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_zhop}"
+                f"1 traslado presenta posible interferencia ({peor_h:.2f} mm) contra una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_acc}"
                 if n_tr == 1
-                else f"{n_tr} traslados presentan posible interferencia (hasta {peor_h:.2f} mm) contra una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_zhop}"
+                else f"{n_tr} traslados presentan posible interferencia (hasta {peor_h:.2f} mm) contra una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_acc}"
             )
             tit_tr = f"Posible interferencia entre objetos ({peor_h:.2f} mm)"
         elif peor_h is not None:
             pref_tr = (
-                f"1 traslado pasa a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_zhop}"
+                f"1 traslado pasa a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_acc}"
                 if n_tr == 1
-                else f"{n_tr} traslados pasan a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_zhop}"
+                else f"{n_tr} traslados pasan a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_acc}"
             )
             tit_tr = f"Holgura baja entre objetos ({peor_h:.2f} mm)"
         else:
-            pref_tr = f"{n_tr} traslado(s) cruzan a < 1.0 mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_zhop}"
+            pref_tr = f"{n_tr} traslado(s) cruzan a < 1.0 mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_acc}"
             tit_tr = "Posible interferencia entre objetos"
         avisos_r1.append({
             "codigo": "TRASLADO_BAJO_POR_OBJETO",
@@ -338,6 +578,26 @@ def diagnosticar(
             "detalle": (
                 "El archivo superó el límite de 250,000 segmentos del mapa 2D por objeto; "
                 "los traslados posteriores no quedaron cubiertos. Revisa la vista previa en OrcaSlicer antes de imprimir."
+            ),
+            "origen": "G-CODE",
+        })
+    elif (
+        not es_solo_perfil
+        and not formato_no_compat
+        and traslados_info.get("estado") == "NO_EVALUABLE"
+        and traslados_info.get("secuencia") is None
+        and not traslados_info.get("traslados_riesgosos")
+    ):
+        # Sin print_sequence declarado no asumimos «by layer» ni devolvemos verde ciego
+        _subir_color("AMARILLO")
+        avisos_r1.append({
+            "codigo": "SECUENCIA_NO_DECLARADA",
+            "severidad": "AMARILLO",
+            "categoria": "FALTANTE",
+            "titulo": "Secuencia de impresión no declarada (traslados no evaluables)",
+            "detalle": (
+                "El G-code no incluye `print_sequence`; no se pudo confirmar si se laminó por capa o por objeto. "
+                "Revisa los desplazamientos en Previsualización."
             ),
             "origen": "G-CODE",
         })
@@ -419,16 +679,23 @@ def diagnosticar(
                 "origen": "G-CODE+DECLARADO",
             })
 
-    # R1.4 Cama fría o cámara en materiales propensos a deformación (M12: cámara independiente de CSV)
-    cama_c = meta.get("cama_temp_c")
+    # R1.4 Cama fría o cámara en materiales propensos a deformación (priorizar consignas efectivas por capa)
+    camas_capas_reales = [
+        float(c["cama_pedida_c"])
+        for c in (analisis_gcode.get("capas_plan") or [])
+        if c.get("cama_pedida_c") is not None and float(c["cama_pedida_c"]) > 0
+    ]
+    cama_meta = meta.get("cama_temp_c")
+    cama_c = max(camas_capas_reales) if camas_capas_reales else cama_meta
+    cama_min_efectiva = min(camas_capas_reales) if camas_capas_reales else cama_meta
     tiene_camara_tel = bool(tiene_tel and telemetria.get("camara_med_c") is not None)
     if familia_mat in MATERIALES_CAMARA:
-        if cama_c is not None and cama_c <= 50:
+        if cama_min_efectiva is not None and cama_min_efectiva <= 50:
             _subir_color("ROJO")
             avisos_r1.append({
                 "codigo": "CAMA_FRIA_MATERIAL_TECNICO",
                 "severidad": "ROJO",
-                "titulo": f"Cama a {cama_c:.0f} °C para {familia_mat.upper()}",
+                "titulo": f"Cama a {cama_min_efectiva:.0f} °C para {familia_mat.upper()}",
                 "detalle": "Temperatura muy baja para este polímero: alto riesgo de despegue.",
                 "origen": "G-CODE",
             })
@@ -538,9 +805,11 @@ def diagnosticar(
                 capa_pico_max = c_idx
 
     flujo_lim_meta = hw.get("flujo_perfil_normal_mm3s") or meta.get("flujo_max_perfil_mm3s")
+    flujos_slots_obs = analisis_gcode.get("flujo_max_por_slot_observado") or []
+    es_min_multislot = bool(meta.get("flujo_perfil_es_minimo_multislot"))
     capas_topadas_lista: list[int] = []
     capas_exceso_lista: list[int] = []
-    if flujo_lim_meta and flujo_lim_meta > 0:
+    if flujo_lim_meta and flujo_lim_meta > 0 and not (es_min_multislot and flujos_slots_obs):
         capas_topadas_lista = [
             int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) >= float(flujo_lim_meta) * 0.92
         ]
@@ -551,17 +820,23 @@ def diagnosticar(
     capas_exceso_fin = max(capas_exceso_lista) if capas_exceso_lista else None
     capas_topadas_inicio = min(capas_topadas_lista) if capas_topadas_lista else None
     capas_topadas_fin = max(capas_topadas_lista) if capas_topadas_lista else None
-    exceso_pct = (
-        round(((pico_max_slice - flujo_lim_meta) / flujo_lim_meta) * 100.0, 1)
-        if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta * 1.15)
-        else None
-    )
+    if es_min_multislot and flujos_slots_obs:
+        excesos_tmp = [
+            ((float(s["flujo_max_observado_mm3s"]) - float(s["limite_perfil_mm3s"])) / float(s["limite_perfil_mm3s"])) * 100.0
+            for s in flujos_slots_obs
+            if s.get("excede_limite_heuristico") and s.get("limite_perfil_mm3s")
+        ]
+        exceso_pct = round(max(excesos_tmp), 1) if excesos_tmp else None
+    else:
+        exceso_pct = (
+            round(((pico_max_slice - flujo_lim_meta) / flujo_lim_meta) * 100.0, 1)
+            if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta * 1.15)
+            else None
+        )
 
-    # Sólo alertar si el G-code supera en > 15 % el límite declarado (tolerancia heurística +15 %)
-    flujos_slots_obs = analisis_gcode.get("flujo_max_por_slot_observado") or []
-    es_min_multislot = bool(meta.get("flujo_perfil_es_minimo_multislot"))
+    # Sólo alertar si un slot supera en > 15 % SU PROPIO límite declarado (nunca mezclar límite de otro slot)
     flujo_exceso_perfil_detectado = False
-    if not es_prueba_flujo and es_min_multislot and flujos_slots_obs:
+    if not es_prueba_flujo and flujos_slots_obs:
         excesos_slot = [s for s in flujos_slots_obs if s.get("excede_limite_heuristico")]
         if excesos_slot:
             flujo_exceso_perfil_detectado = True
@@ -579,7 +854,7 @@ def diagnosticar(
                 "detalle": f"Exceso detectado por slot activo (tolerancia heurística +15 %): {det_slots}. Revisa el perfil o scripts de posprocesado.",
                 "origen": "G-CODE",
             })
-    elif not es_prueba_flujo and pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0:
+    elif not es_prueba_flujo and not flujos_slots_obs and pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0:
         if pico_max_slice > flujo_lim_meta * TOLERANCIA_HEURISTICA_PERFIL:
             flujo_exceso_perfil_detectado = True
             _subir_color("AMARILLO")
@@ -620,6 +895,9 @@ def diagnosticar(
     }
     for av in avisos_r1:
         av.setdefault("categoria", "HALLAZGO")
+        ruta_av = _RUTAS_ORCA.get(str(av.get("codigo") or ""))
+        if ruta_av is not None:
+            av["accion_orca"] = dict(ruta_av)
     avisos_r1.sort(
         key=lambda a: (
             0 if a.get("severidad") == "ROJO" else 1,
@@ -1007,15 +1285,14 @@ def diagnosticar(
             "origen": "DECLARADO",
         }
     else:
-        accion_zhop = (
-            f"Eleva Z-hop adicional al menos +{z_hop_adic:.2f} mm, vuelve a laminar y verifica la trayectoria."
-            if z_hop_adic is not None
-            else "Aumenta Z-hop, vuelve a laminar y verifica el orden de impresión por objeto."
+        accion_by_obj = (
+            "Si el trabajo lo permite, cambia Secuencia de impresión a Por capa (Proceso › Otros › Ajustes especiales) "
+            "o revisa distribución, orden y traslados en Previsualización."
         )
         _acciones_r1 = {
             "FORMATO_NO_COMPATIBLE": "Verifica que el G-code incluya marcadores de capa (;LAYER_CHANGE / ; CHANGE_LAYER).",
             "DISCREPANCIA_BOQUILLA_PERFIL": "Confirma la boquilla instalada físicamente en la impresora y vuelve a laminar con el perfil correcto.",
-            "TRASLADO_BAJO_POR_OBJETO": accion_zhop,
+            "TRASLADO_BAJO_POR_OBJETO": accion_by_obj,
             "TRASLADOS_COBERTURA_PARCIAL": "Revisa manualmente los traslados entre objetos en la vista previa de OrcaSlicer antes de imprimir.",
             "BOQUILLA_LATON_ABRASIVO": "Cambia a boquilla de acero endurecido en tu impresora y perfil antes de imprimir.",
             "CAPA_EXCEDE_BOQUILLA": "Baja la altura de capa a ≤ 75 % del diámetro de la boquilla.",
@@ -1113,10 +1390,14 @@ def diagnosticar(
     obj_pct_raw = _num_valido(med.get("objetivo_pct"))
     objetivo_pct = int(round(max(50.0, min(95.0, obj_pct_raw)))) if obj_pct_raw is not None else int(round(FACTOR_VELOCIDAD * 100))
 
-    declarado_mm3s = round(float(flujo_perfil_ref), 2) if (flujo_perfil_ref is not None and _num_valido(flujo_perfil_ref) is not None) else None
+    declarado_mm3s = (
+        round(float(flujo_perfil_ref), 2)
+        if (flujo_perfil_ref is not None and _num_valido(flujo_perfil_ref) is not None and float(flujo_perfil_ref) > 0)
+        else None
+    )
     origen_declarado = (
-        "DECLARADO" if hw.get("flujo_perfil_normal_mm3s") is not None
-        else ("G-CODE" if meta.get("flujo_max_perfil_mm3s") is not None else "NO_EVALUABLE")
+        "DECLARADO" if (declarado_mm3s is not None and hw.get("flujo_perfil_normal_mm3s") is not None)
+        else ("G-CODE" if (declarado_mm3s is not None and meta.get("flujo_max_perfil_mm3s") is not None) else "NO_EVALUABLE")
     )
 
     p98_val = _num_valido(analisis_gcode.get("flujo_pico_p98_mm3s"))
@@ -1199,6 +1480,7 @@ def diagnosticar(
                 f"Aunque el percentil P98 sea {gcode_p98_mm3s:.1f} mm³/s" if gcode_p98_mm3s is not None else "Hay tramos por encima del límite"
             ) + ", el máximo real de extrusión excede tu referencia medida.",
             "origen": "DERIVADO",
+            "accion_orca": dict(_RUTAS_ORCA["FLUJO_MAX_EXCEDE_MEDIDO"]),
         })
         avisos_r1.sort(
             key=lambda a: (
@@ -1339,7 +1621,85 @@ def diagnosticar(
     colores_origen = "DECLARADO" if hw.get("colores_filamento") else ("G-CODE" if meta.get("colores_filamento") else "NO_EVALUABLE")
     imagen_imp = hw.get("imagen_impresora") or {"disponible": False, "data_uri": None, "origen": "SVG_RESPALDO", "archivo": None}
 
-    return {
+    # Honestidad multislot: detectar slots activos cuyo límite volumétrico no está declarado en el perfil
+    slots_sin_limite_flujo: list[dict[str, Any]] = [
+        {
+            "slot": int(s["slot"]),
+            "material": s.get("material"),
+            "flujo_max_observado_mm3s": s.get("flujo_max_observado_mm3s"),
+        }
+        for s in flujos_slots_obs
+        if s.get("limite_perfil_mm3s") is None and (s.get("flujo_max_observado_mm3s") or 0) > 0
+    ]
+
+    # Geometría observable de trayectorias (Alzado X-Z, Capa 1 X-Y, cruces ordenados por peor holgura y H/base por pieza)
+    geom_gcode = analisis_gcode.get("geometria_gcode") or {}
+    geom_objs_tr = traslados_info.get("geometria_objetos") or []
+    geom_objs = geom_objs_tr if geom_objs_tr else (geom_gcode.get("objetos") or [])
+    huella_c1 = geom_gcode.get("huella_capa1")
+    huella_por_obj = geom_gcode.get("huella_por_objeto") or []
+    z_max_geom = analisis_gcode.get("z_max_mm")
+    rel_altura_base: float | None = None
+    ratios_obj: list[float] = []
+    for ho in huella_por_obj:
+        z_o = ho.get("z_max_mm")
+        min_l = min(float(ho.get("ancho_x_mm") or 0.0), float(ho.get("ancho_y_mm") or 0.0))
+        if z_o and z_o > 0 and min_l >= 1.0:
+            ratios_obj.append(float(z_o) / min_l)
+    if ratios_obj:
+        rel_altura_base = round(max(ratios_obj), 2)
+    elif huella_c1 and len(geom_objs) <= 1 and z_max_geom and z_max_geom > 0:
+        min_lado = min(float(huella_c1.get("ancho_x_mm") or 0.0), float(huella_c1.get("ancho_y_mm") or 0.0))
+        if min_lado >= 1.0:
+            rel_altura_base = round(float(z_max_geom) / min_lado, 2)
+    brim_tipo = meta.get("brim_type")
+    tiene_brim = bool(brim_tipo and str(brim_tipo).strip().lower() not in ("no_brim", "none", "0", "false", ""))
+    traslados_ord = sorted(
+        (traslados_info.get("traslados_riesgosos") or []),
+        key=lambda t: (float(t.get("holgura_mm") if t.get("holgura_mm") is not None else 0.0), int(t.get("linea") or 0)),
+    )
+    cruces_geom = [
+        {
+            "linea": t.get("linea"),
+            "capa": t.get("capa"),
+            "holgura_mm": t.get("holgura_mm"),
+            "pieza_sobre": t.get("pieza_sobre"),
+            "z_pieza_sobre": t.get("z_pieza_sobre"),
+            "cambio_color": bool(t.get("cambio_color")),
+            "x0": t.get("x0"),
+            "y0": t.get("y0"),
+            "z0": t.get("z0"),
+            "x1": t.get("x1"),
+            "y1": t.get("y1"),
+            "z1": t.get("z1"),
+        }
+        for t in traslados_ord[:12]
+    ]
+    sec_real = traslados_info.get("secuencia") or meta.get("secuencia_impresion")
+    geometria_trayectorias = {
+        "disponible": bool(geom_objs or geom_gcode.get("perfil_xz") or cruces_geom),
+        "secuencia": sec_real,
+        "estado_traslados": traslados_info.get("estado"),
+        "objetos": geom_objs,
+        "perfil_xz": geom_gcode.get("perfil_xz") or [],
+        "huella_capa1": huella_c1,
+        "huella_por_objeto": huella_por_obj,
+        "cruces": cruces_geom,
+        "total_cruces": len(traslados_ord),
+        "peor_holgura_mm": traslados_info.get("peor_holgura_mm"),
+        "altura_max_mm": z_max_geom,
+        "relacion_altura_base": rel_altura_base,
+        "brim_type": brim_tipo,
+        "tiene_brim": tiene_brim,
+        "cobertura_parcial": bool(traslados_info.get("cobertura_parcial")),
+    }
+
+    if avisos_r1 and "accion_orca" not in cuello:
+        prim_av_ruta = avisos_r1[0].get("accion_orca")
+        if prim_av_ruta:
+            cuello["accion_orca"] = dict(prim_av_ruta)
+
+    resultado_final = {
         "version": VERSION_MOTOR,
         "generado_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "capa_evaluacion": "CAPA_2_TELEMETRIA" if tiene_tel else "CAPA_1_SOLO_GCODE",
@@ -1386,6 +1746,7 @@ def diagnosticar(
             "fan_min_pct": fan_min,
             "fan_max_pct": fan_max,
             "retraccion_mm": meta.get("retraccion_mm"),
+            "brim_type": brim_tipo,
             "total_parametros_gcode": meta.get("total_parametros_gcode"),
             "pipeline_activo": hw.get("pipeline_activo"),
             "session_id": telemetria.get("session_id") if tiene_tel else None,
@@ -1440,6 +1801,7 @@ def diagnosticar(
             "flujo_perfil_es_minimo_multislot": es_min_multislot,
             "flujo_exceso_perfil_detectado": flujo_exceso_perfil_detectado,
             "flujo_max_por_slot_observado": flujos_slots_obs,
+            "slots_sin_limite_flujo": slots_sin_limite_flujo,
             "pico_p98_mm3s": analisis_gcode.get("flujo_pico_p98_mm3s"),
             "pico_max_mm3s": round(pico_max_slice, 2) if pico_max_slice is not None else None,
             "capa_pico_max": capa_pico_max,
@@ -1452,8 +1814,233 @@ def diagnosticar(
             "exceso_pct": exceso_pct,
             "puntos": serie_flujo_capas,
         },
+        "geometria_trayectorias": geometria_trayectorias,
         "margen_operativo": margen_operativo,
         "inspeccion_altura": inspeccion_altura,
         "capas_inspeccion": capas_inspeccion,
         "limites": limites,
+    }
+    resultado_final["resumen_tarjetita"] = construir_resumen_tarjetita(resultado_final)
+    return resultado_final
+
+
+def construir_resumen_tarjetita(resultado: dict[str, Any]) -> dict[str, Any]:
+    """Construye el resumen ultra-minimalista (Nivel 1 · 296 px) desde un diagnóstico completo."""
+    ctx = resultado.get("contexto") or {}
+    sem = resultado.get("semaforo_prevuelo") or {}
+    avisos_todos = sem.get("avisos") or []
+    hallazgos_reales = [a for a in avisos_todos if a.get("categoria") != "FALTANTE"]
+    faltantes = [a for a in avisos_todos if a.get("categoria") == "FALTANTE"]
+    geom = resultado.get("geometria_trayectorias") or {}
+    gflow = resultado.get("grafica_flujo_capas") or {}
+    margen = resultado.get("margen_operativo") or {}
+    cuello = resultado.get("cuello_botella") or {}
+    slots_sin_lim = gflow.get("slots_sin_limite_flujo") or []
+    es_solo_perfil = bool(ctx.get("solo_perfil"))
+
+    items: list[dict[str, Any]] = []
+    for av in hallazgos_reales:
+        cod = str(av.get("codigo") or "")
+        ruta = av.get("accion_orca") or _RUTAS_ORCA.get(cod) or {}
+        tit_es = str(av.get("titulo") or "Revisa ajuste")
+        tit_en = tit_es
+        if cod == "TRASLADO_BAJO_POR_OBJETO":
+            tit_es = "Posible choque de boquilla"
+            tit_en = "Possible nozzle interference"
+        elif cod == "BOQUILLA_LATON_ABRASIVO":
+            tit_es = "Abrasivo en boquilla de latón"
+            tit_en = "Abrasive on brass nozzle"
+        elif cod == "VENTILADOR_ALTO_TECNICO":
+            mat = ctx.get("familia_material") or "técnico"
+            fval = ctx.get("fan_min_pct") or ctx.get("fan_max_pct")
+            tit_es = f"Ventilador alto en {mat}" + (f" ({fval:.0f} %)" if fval is not None else "")
+            tit_en = f"High cooling fan on {mat}" + (f" ({fval:.0f}%)" if fval is not None else "")
+        elif cod == "VENTILADOR_APAGADO_PLA":
+            tit_es = "Ventilador en 0 % para PLA"
+            tit_en = "Part fan at 0% for PLA"
+        elif cod == "SALTO_TERMICO_C1_C2":
+            tit_es = "Salto térmico tras capa 1"
+            tit_en = "Temp drop after layer 1"
+        elif cod == "TRASLADOS_COBERTURA_PARCIAL":
+            tit_es = "Revisión geométrica parcial"
+            tit_en = "Partial travel coverage"
+        elif cod == "FLUJO_SOBRE_LIMITE_PERFIL":
+            tit_es = "Flujo sobre límite del perfil"
+            tit_en = "Flow exceeds profile cap"
+        elif cod == "FLUJO_MAX_EXCEDE_MEDIDO":
+            tit_es = "Pico rebasa tu techo medido"
+            tit_en = "Peak exceeds measured cap"
+        elif cod == "FORMATO_NO_COMPATIBLE":
+            tit_es = "Formato G-code no compatible"
+            tit_en = "Unsupported G-code format"
+        elif cod == "DISCREPANCIA_BOQUILLA_PERFIL":
+            tit_es = "Boquilla no coincide con perfil"
+            tit_en = "Nozzle mismatch vs. profile"
+        elif cod == "PLA_CAMA_ALTA_MULTIMATERIAL":
+            tit_es = "PLA en cama caliente"
+            tit_en = "PLA on hot bed"
+        elif cod in ("CAPA_EXCEDE_BOQUILLA", "CAPA_ALTA_BOQUILLA"):
+            tit_es = "Altura de capa alta vs. boquilla"
+            tit_en = "High layer height vs. nozzle"
+
+        z_item = None
+        capa_item = None
+        if cod == "TRASLADO_BAJO_POR_OBJETO" and geom.get("cruces"):
+            c0 = geom["cruces"][0]
+            z_item = c0.get("z0") if c0.get("z0") is not None else c0.get("z1")
+            capa_item = c0.get("capa")
+
+        items.append({
+            "codigo": cod,
+            "severidad": str(av.get("severidad") or "AMARILLO"),
+            "icono": str(ruta.get("icono") or "warn"),
+            "titulo_es": tit_es,
+            "titulo_en": tit_en,
+            "accion_es": str(ruta.get("corto_es") or av.get("detalle") or ""),
+            "accion_en": str(ruta.get("corto_en") or av.get("detalle") or ""),
+            "z_mm": z_item,
+            "capa": capa_item,
+            "origen": str(av.get("origen") or "G-CODE"),
+        })
+
+    # Honestidad multislot: añadir aviso discreto si un slot activo no declara límite de flujo
+    slot_sin_lim_agregado = False
+    if not es_solo_perfil and slots_sin_lim and len(items) < 2:
+        sl = slots_sin_lim[0]
+        obs_v = sl.get("flujo_max_observado_mm3s")
+        items.append({
+            "codigo": "SLOT_SIN_LIMITE_FLUJO",
+            "severidad": "AMARILLO",
+            "icono": "flow",
+            "titulo_es": f"Filamento {sl['slot']} sin límite de flujo",
+            "titulo_en": f"Filament {sl['slot']} flow cap not set",
+            "accion_es": f"Pico {obs_v:.1f} mm³/s · Revisa perfil" if obs_v is not None else "Revisa límite del filamento",
+            "accion_en": f"Peak {obs_v:.1f} mm³/s · Check profile" if obs_v is not None else "Check filament limit",
+            "z_mm": None,
+            "capa": None,
+            "origen": "G-CODE",
+        })
+        slot_sin_lim_agregado = True
+
+    # Si sólo falta CAMARA_NO_DEFINIDA (sin hallazgos reales ni secuencia desconocida),
+    # no subir el dock a AVISO ni disparar notificación (coherente con el OK verde de Nivel 2).
+    seq_no_decl = any(a.get("codigo") == "SECUENCIA_NO_DECLARADA" for a in faltantes)
+    if not es_solo_perfil and seq_no_decl and len(items) < 2:
+        items.append({
+            "codigo": "SECUENCIA_NO_DECLARADA",
+            "severidad": "AMARILLO",
+            "icono": "collision",
+            "titulo_es": "Secuencia no declarada",
+            "titulo_en": "Print sequence not set",
+            "accion_es": "Traslados no evaluables · revisa Preview",
+            "accion_en": "Travels not evaluable · check Preview",
+            "z_mm": None,
+            "capa": None,
+            "origen": "G-CODE",
+        })
+    cuello_solo_camara = (cuello.get("tipo") == "SOLO_PREVUELO" and not hallazgos_reales)
+    visibles = items[:2]
+    extra_cnt = max(0, len(items) - len(visibles))
+
+    hay_rojo = any(a.get("severidad") == "ROJO" for a in hallazgos_reales) or cuello.get("severidad") == "ROJO"
+    hay_amarillo = (
+        bool(hallazgos_reales)
+        or (cuello.get("severidad") == "AMARILLO" and not cuello_solo_camara)
+        or slot_sin_lim_agregado
+        or (not es_solo_perfil and seq_no_decl)
+    )
+    if es_solo_perfil and not hay_rojo:
+        estado = "PERFIL"
+    elif hay_rojo:
+        estado = "REVISAR"
+    elif hay_amarillo:
+        estado = "AVISO"
+    else:
+        estado = "LISTO"
+
+    # Dibujo protagonista automático para la tarjetita 296 px
+    cod_prim = visibles[0]["codigo"] if visibles else ""
+    if cod_prim == "TRASLADO_BAJO_POR_OBJETO":
+        dibujo = "choque"
+    elif cod_prim in ("VENTILADOR_ALTO_TECNICO", "VENTILADOR_APAGADO_PLA"):
+        dibujo = "ventilador"
+    elif cod_prim in ("SALTO_TERMICO_C1_C2", "CAMA_FRIA_MATERIAL_TECNICO", "PLA_CAMA_ALTA_MULTIMATERIAL"):
+        dibujo = "temperatura"
+    elif es_solo_perfil:
+        dibujo = "perfil"
+    elif estado == "LISTO":
+        dibujo = "listo"
+    else:
+        dibujo = "flujo"
+
+    flujo_info = resultado.get("flujo") or {}
+    gterm = resultado.get("grafica_termica") or {}
+    flujos_slots = gflow.get("flujo_max_por_slot_observado") or []
+    pico_val = gflow.get("pico_max_mm3s") or margen.get("gcode_max_mm3s")
+    lim_bruto = gflow.get("limite_perfil_mm3s") or flujo_info.get("perfil_actual_mm3s")
+    limite_comparable = True
+    if not es_solo_perfil and flujos_slots:
+        slots_con_lim = [
+            s for s in flujos_slots
+            if s.get("limite_perfil_mm3s") is not None and float(s.get("limite_perfil_mm3s") or 0.0) > 0
+            and s.get("flujo_max_observado_mm3s") is not None
+        ]
+        if slots_sin_lim:
+            max_sin_lim = max((float(s.get("flujo_max_observado_mm3s") or 0.0) for s in slots_sin_lim), default=0.0)
+            max_con_lim = max((float(s.get("flujo_max_observado_mm3s") or 0.0) for s in slots_con_lim), default=0.0)
+            if max_sin_lim >= max_con_lim and max_sin_lim > 0:
+                limite_comparable = False
+        if limite_comparable and slots_con_lim:
+            # Elegir el par (pico, límite) del MISMO slot con mayor exigencia relativa (nunca cruzar límites entre slots)
+            peor_slot_ratio = max(
+                slots_con_lim,
+                key=lambda s: float(s["flujo_max_observado_mm3s"]) / float(s["limite_perfil_mm3s"]),
+            )
+            pico_val = round(float(peor_slot_ratio["flujo_max_observado_mm3s"]), 2)
+            lim_bruto = round(float(peor_slot_ratio["limite_perfil_mm3s"]), 2)
+    lim_efectivo = lim_bruto if (es_solo_perfil or limite_comparable) else None
+    evaluado_traslados = bool(geom.get("secuencia") == "by object" and not geom.get("cobertura_parcial"))
+    # Unificar contador de pendientes con Nivel 2 (faltantes + slots sin límite + material de boquilla no declarado)
+    boq_no_decl = (
+        not ctx.get("boquilla_material")
+        or str(ctx.get("boquilla_material")).strip().lower() == "no declarada"
+    )
+    hay_bloq_laton = any(a.get("codigo") == "BOQUILLA_LATON_ABRASIVO" for a in hallazgos_reales)
+    extra_boq = 1 if (boq_no_decl and not hay_bloq_laton) else 0
+    pendientes_total = len(faltantes) + (len(slots_sin_lim) if not es_solo_perfil else 0) + extra_boq
+
+    return {
+        "version": VERSION_MOTOR,
+        "estado": estado,
+        "dibujo_tipo": dibujo,
+        "vista_inicial_sugerida": "trayectorias" if cod_prim == "TRASLADO_BAJO_POR_OBJETO" else "flujo",
+        "hallazgos": visibles,
+        "hallazgos_extra_count": extra_cnt,
+        "total_riesgos": len(hallazgos_reales),
+        "datos_pendientes_count": pendientes_total,
+        "metricas": {
+            "impresora": ctx.get("impresora"),
+            "boquilla_diametro_mm": ctx.get("boquilla_diametro_mm"),
+            "boquilla_material": ctx.get("boquilla_material"),
+            "altura_capa_mm": ctx.get("altura_capa_mm"),
+            "boquilla_temp_c": gterm.get("objetivo_c"),
+            "cama_temp_c": ctx.get("cama_temp_c"),
+            "fan_max_pct": ctx.get("fan_max_pct"),
+            "duracion_planeada_s": ctx.get("duracion_planeada_s"),
+            "colores_filamento": ctx.get("colores_filamento") or [],
+            "secuencia": geom.get("secuencia"),
+            "evaluado_traslados": evaluado_traslados,
+            "pipeline_activo": bool(ctx.get("pipeline_activo")),
+            "total_cruces": int(geom.get("total_cruces") or 0),
+            "pico_mm3s": pico_val,
+            "limite_mm3s": lim_efectivo,
+            "limite_comparable": bool(lim_efectivo is not None),
+            "margen_pct": margen.get("margen_pct") if lim_efectivo is not None else None,
+            "capas": ctx.get("total_capas"),
+            "z_max_mm": ctx.get("z_max_mm"),
+            "material": ctx.get("material"),
+            "holgura_mm": geom.get("peor_holgura_mm"),
+            "origen": "DECLARADO" if es_solo_perfil else "G-CODE",
+        },
+        "diff_anterior": None,
     }

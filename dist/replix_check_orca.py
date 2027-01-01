@@ -7,10 +7,10 @@
 # name = "Replix Check"
 # description = "Read-only G-code pre-flight (by-object low-clearance travel check, multi-material bed/fan/PA checks), Max Flowrate caliper, and optional printer CSV telemetry comparison inside OrcaSlicer."
 # author = "3DREPLIX"
-# version = "0.3.0"
+# version = "0.4.0"
 # ///
 # SPDX-License-Identifier: Apache-2.0
-"""Replix Check v0.3.0 — Plugin nativo todo-en-uno para OrcaSlicer 2.5+.
+"""Replix Check v0.4.0 — Plugin nativo todo-en-uno para OrcaSlicer 2.5+.
 
 Generado automáticamente por `scripts/empaquetar_plugin_orca.py` desde los módulos puros
 de `replix_check/`. 100 % biblioteca estándar, sólo lectura, sin red, sin exec/eval.
@@ -18,7 +18,7 @@ de `replix_check/`. 100 % biblioteca estándar, sólo lectura, sin red, sin exec
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 
 # ==========================================================================
@@ -536,16 +536,18 @@ def leer_metadatos_lineas(
 
     flujos_slots_opt = _parsear_lista_floats_opcional(ajustes_seguros.get("filament_max_volumetric_speed"))
     flujos_slots = [v if v is not None else 0.0 for v in flujos_slots_opt]
-    flujo_max_perfil = primer_numero(ajustes_seguros.get("filament_max_volumetric_speed"))
+    flujo_max_perfil: float | None = None
     flujo_es_min_multislot = False
     if slots_usados and flujos_slots:
         usados_flujos = [flujos_slots[i] for i in slots_usados if i < len(flujos_slots) and flujos_slots[i] > 0]
         if usados_flujos:
             flujo_max_perfil = min(usados_flujos)
             flujo_es_min_multislot = len(slots_usados) > 1 and len(set(usados_flujos)) > 1
-    elif len(flujos_slots_opt) > 1:
+    else:
         positivos = [v for v in flujos_slots_opt if v is not None and v > 0]
-        flujo_es_min_multislot = len(set(positivos)) > 1
+        if positivos:
+            flujo_max_perfil = positivos[0]
+            flujo_es_min_multislot = len(set(positivos)) > 1
 
     materiales_lista = [
         t.strip().strip('"').strip("'")
@@ -605,6 +607,8 @@ def leer_metadatos_lineas(
         "fan_min_pct": _valor_slot_float("fan_min_speed"),
         "fan_max_pct": _valor_slot_float("fan_max_speed"),
         "retraccion_mm": retraccion,
+        "brim_type": limpiar_texto_valor(ajustes_seguros.get("brim_type")) or None,
+        "brim_width_mm": primer_numero(ajustes_seguros.get("brim_width")),
         "colores_filamento": extraer_colores_filamento(ajustes_seguros),
         "claves_ocultadas": ocultadas,
     }
@@ -1310,7 +1314,7 @@ MARGEN_BORDE_CELDA_MM: float = 0.25
 RADIO_INTERFERENCIA_MM: float = 0.50
 MAX_SEGMENTOS_MAPA: int = 250_000
 UMBRAL_HOLGURA_MM: float = 1.0
-UMBRAL_BAJADA_Z_PIEZA_MM: float = 1.0
+UMBRAL_BAJADA_Z_PIEZA_MM: float = 0.15
 VENTANA_CAMBIO_COLOR_LINEAS: int = 30
 PASO_MUESTREO_TRASLADO_MM: float = 0.5
 PASO_MUESTREO_EXTRUSION_MM: float = 1.5
@@ -1435,6 +1439,7 @@ def _min_holgura_seg_a_seg(
     if max(ay0, ay1) + radio < min(by0, by1) or min(ay0, ay1) - radio > max(by0, by1):
         return None
 
+    pz_min: float | None = None
     vx = ax1 - ax0
     vy = ay1 - ay0
     wx = bx1 - bx0
@@ -1446,9 +1451,8 @@ def _min_holgura_seg_a_seg(
         t = (dx * wy - dy * wx) / denom
         u = (dx * vy - dy * vx) / denom
         if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
-            return (az0 + (az1 - az0) * t) - z_ext
+            pz_min = az0 + (az1 - az0) * t
 
-    pz_min: float | None = None
     for qx, qy in ((bx0, by0), (bx1, by1)):
         dist, t_a = _dist_punto_a_seg_2d(qx, qy, ax0, ay0, ax1, ay1)
         if dist <= radio:
@@ -1532,7 +1536,8 @@ def _evaluar_traslados_entre_piezas(
         dx = x1 - x0
         dy = y1 - y0
         dist_xy = math.hypot(dx, dy)
-        if arco is None and dist_xy <= 1e-6:
+        es_descenso_vertical = arco is None and dist_xy <= 1e-6 and (z1 < z0 - 1e-6)
+        if arco is None and dist_xy <= 1e-6 and not es_descenso_vertical:
             continue
         if (
             arco is None
@@ -1577,12 +1582,13 @@ def _evaluar_traslados_entre_piezas(
                     tramos_viaje.append((px_prev, py_prev, pz_prev, px, py, pz))
                     px_prev, py_prev, pz_prev = px, py, pz
         if not tramos_viaje:
-            if dist_xy <= 1e-6:
+            if dist_xy <= 1e-6 and not es_descenso_vertical:
                 continue
             tramos_viaje.append((x0, y0, z0, x1, y1, z1))
 
         peor_holgura: float | None = None
         pieza_peor: str | None = None
+        z_pieza_peor: float | None = None
 
         for (ax0, ay0, az0, ax1, ay1, az1) in tramos_viaje:
             seg_dx = ax1 - ax0
@@ -1621,6 +1627,7 @@ def _evaluar_traslados_entre_piezas(
                     if peor_holgura is None or holgura < peor_holgura:
                         peor_holgura = holgura
                         pieza_peor = pieza_celda
+                        z_pieza_peor = z_ext
 
         if peor_holgura is not None:
             salida.append({
@@ -1629,7 +1636,14 @@ def _evaluar_traslados_entre_piezas(
                 "holgura_mm": round(peor_holgura, 3),
                 "velocidad_f": vel_f,
                 "pieza_sobre": pieza_peor,
+                "z_pieza_sobre": round(z_pieza_peor, 3) if z_pieza_peor is not None else None,
                 "cambio_color": cambio_color,
+                "x0": round(x0, 2),
+                "y0": round(y0, 2),
+                "z0": round(z0, 3),
+                "x1": round(x1, 2),
+                "y1": round(y1, 2),
+                "z1": round(z1, 3),
             })
 
 
@@ -1660,6 +1674,10 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
     indice_pieza_z = 1
     pieza_actual = "pieza_1"
     piezas_vistas: set[str] = set()
+    orden_piezas: list[str] = []
+    geom_por_pieza: dict[str, list[float]] = {}  # pieza -> [x_min, x_max, y_min, y_max, z_min, z_max]
+    piezas_terminadas_secuencial: set[str] = set()
+    z_max_por_pieza_viva: dict[str, float] = {}
     z_max_pieza_actual: float | None = None
     pieza_origen: str | None = None
     pos_ultima_extrusion: tuple[float, float] | None = None
@@ -1691,7 +1709,7 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - z_capa) > UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (z_max_pieza_actual - z_capa) >= UMBRAL_BAJADA_Z_PIEZA_MM
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
@@ -1850,12 +1868,14 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - pz_nue) > UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (z_max_pieza_actual - pz_nue) >= UMBRAL_BAJADA_Z_PIEZA_MM
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
                     z_max_pieza_actual = pz_nue
                 if pieza_origen is not None and pieza_actual != pieza_origen:
+                    if (z_max_por_pieza_viva.get(pieza_origen, 0.0) - pz_nue) >= UMBRAL_BAJADA_Z_PIEZA_MM:
+                        piezas_terminadas_secuencial.add(pieza_origen)
                     _evaluar_traslados_entre_piezas(
                         traslados_pendientes, segmentos_extr, indice_celdas, pos_ultima_extrusion, traslados_riesgosos
                     )
@@ -1893,12 +1913,55 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                         cobertura_parcial = True
                 if z_max_pieza_actual is None or pz_nue > z_max_pieza_actual:
                     z_max_pieza_actual = pz_nue
+                if pz_nue > z_max_por_pieza_viva.get(pieza_actual, -1e9):
+                    z_max_por_pieza_viva[pieza_actual] = pz_nue
+                gx_min, gx_max = min(x_ini, px_nue), max(x_ini, px_nue)
+                gy_min, gy_max = min(y_ini, py_nue), max(y_ini, py_nue)
+                if es_arco and (i_off is not None or j_off is not None):
+                    iv_a, jv_a = i_off or 0.0, j_off or 0.0
+                    r_a = math.hypot(iv_a, jv_a)
+                    if r_a > 1e-6:
+                        cx_a, cy_a = x_ini + iv_a, y_ini + jv_a
+                        if math.hypot(px_nue - x_ini, py_nue - y_ini) <= 1e-4:
+                            gx_min, gx_max = cx_a - r_a, cx_a + r_a
+                            gy_min, gy_max = cy_a - r_a, cy_a + r_a
+                        else:
+                            a0_a = math.atan2(y_ini - cy_a, x_ini - cx_a)
+                            a1_a = math.atan2(py_nue - cy_a, px_nue - cx_a)
+                            two_pi = 2.0 * math.pi
+                            hor_a = cmd == "G2"
+                            bar_a = ((a0_a - a1_a) if hor_a else (a1_a - a0_a)) % two_pi
+                            if bar_a <= 1e-6:
+                                bar_a = two_pi
+                            for ang_a in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
+                                d_a = ((a0_a - ang_a) if hor_a else (ang_a - a0_a)) % two_pi
+                                if d_a <= bar_a + 1e-6:
+                                    px_a = cx_a + r_a * math.cos(ang_a)
+                                    py_a = cy_a + r_a * math.sin(ang_a)
+                                    gx_min, gx_max = min(gx_min, px_a), max(gx_max, px_a)
+                                    gy_min, gy_max = min(gy_min, py_a), max(gy_max, py_a)
+                if pieza_actual not in geom_por_pieza:
+                    orden_piezas.append(pieza_actual)
+                    geom_por_pieza[pieza_actual] = [
+                        gx_min, gx_max,
+                        gy_min, gy_max,
+                        pz_nue, pz_nue,
+                    ]
+                else:
+                    gb = geom_por_pieza[pieza_actual]
+                    gb[0] = min(gb[0], gx_min)
+                    gb[1] = max(gb[1], gx_max)
+                    gb[2] = min(gb[2], gy_min)
+                    gb[3] = max(gb[3], gy_max)
+                    gb[4] = min(gb[4], pz_nue)
+                    gb[5] = max(gb[5], pz_nue)
                 piezas_vistas.add(pieza_actual)
                 pieza_origen = pieza_actual
                 pos_ultima_extrusion = (px_nue, py_nue)
         else:
             es_arco_viaje = cmd in ("G2", "G3") and (i_off is not None or j_off is not None)
-            if vio_capas and (cambio_xy or es_arco_viaje) and tiene_xy and not en_wipe and pieza_origen is not None:
+            es_bajada_z = pz_nue < (pz_act - 1e-6)
+            if vio_capas and (cambio_xy or es_arco_viaje or es_bajada_z) and tiene_xy and not en_wipe and pieza_origen is not None:
                 hubo_cambio_color = (
                     ultima_linea_cambio_color is not None
                     and (num_linea - ultima_linea_cambio_color) <= VENTANA_CAMBIO_COLOR_LINEAS
@@ -1928,7 +1991,30 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
             permitir_penetracion_propia=True,
         )
         traslados_pendientes.clear()
+    geom_objetos = [
+        {
+            "id": pid,
+            "idx": idx_p,
+            "x_min": round(geom_por_pieza[pid][0], 2),
+            "x_max": round(geom_por_pieza[pid][1], 2),
+            "y_min": round(geom_por_pieza[pid][2], 2),
+            "y_max": round(geom_por_pieza[pid][3], 2),
+            "z_min": round(geom_por_pieza[pid][4], 2),
+            "z_max": round(geom_por_pieza[pid][5], 2),
+        }
+        for idx_p, pid in enumerate(orden_piezas, start=1)
+        if pid in geom_por_pieza
+    ]
+    if traslados_riesgosos and secuencia is None:
+        # Sin print_sequence declarado (p. ej. PrusaSlicer por capa con ; printing object),
+        # sólo conservar cruces contra piezas que realmente quedaron terminadas >= 1.0 mm arriba
+        # al empezar otra pieza más abajo (evita falsos rojos holgura 0.00 en modo por capa).
+        traslados_riesgosos = [
+            tr for tr in traslados_riesgosos
+            if tr.get("pieza_sobre") in piezas_terminadas_secuencial
+        ]
     if traslados_riesgosos:
+        traslados_riesgosos.sort(key=lambda t: (float(t.get("holgura_mm") or 0.0), int(t.get("linea") or 0)))
         peor = min(t["holgura_mm"] for t in traslados_riesgosos)
         z_hop_adic = round((abs(peor) + UMBRAL_HOLGURA_MM) if peor < 0.0 else (UMBRAL_HOLGURA_MM - peor), 2)
         return {
@@ -1937,6 +2023,7 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
             "peor_holgura_mm": round(peor, 3),
             "z_hop_adicional_mm": z_hop_adic,
             "cobertura_parcial": cobertura_parcial,
+            "geometria_objetos": geom_objetos,
             "estado": ESTADO_RIESGO,
         }
     return {
@@ -1945,7 +2032,8 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
         "peor_holgura_mm": None,
         "z_hop_adicional_mm": None,
         "cobertura_parcial": cobertura_parcial,
-        "estado": ESTADO_NO_EVALUABLE if cobertura_parcial else ESTADO_SIN_RIESGO,
+        "geometria_objetos": geom_objetos,
+        "estado": ESTADO_NO_EVALUABLE if (cobertura_parcial or secuencia is None) else ESTADO_SIN_RIESGO,
     }
 
 # ==========================================================================
@@ -2036,6 +2124,61 @@ def _analizar_plan_desde_lineas(
     z_por_capa: dict[int, float] = {}
     r_por_capa: dict[int, float] = {}
     herramientas_por_capa: dict[int, list[int]] = {}
+    # Geometría compacta observable por objeto y por capa (alzado X-Z + huella Capa 1 X-Y)
+    bounds_obj: dict[int, list[float]] = {}  # obj_idx -> [x_min, x_max, y_min, y_max, z_min, z_max]
+    c1_bounds_por_obj: dict[int, list[float]] = {}  # obj_idx -> [x_min, x_max, y_min, y_max] de su 1a capa real
+    z_primera_capa_por_obj: dict[int, float] = {}
+    nombre_obj_por_idx: dict[int, str] = {}
+    x_rango_por_capa: dict[int, list[float]] = {}  # capa -> [x_min, x_max]
+    c1_bounds: list[float] | None = None  # [x_min, x_max, y_min, y_max]
+    c1_largo_extr_mm = 0.0
+    c1_tramos_muestra: list[list[float]] = []  # hasta 96 segmentos compactos [x0, y0, x1, y1] de Capa 1
+    c1_tramos_vistos = 0
+    tipo_linea_actual: str | None = None
+    _tipos_aux_huella = ("skirt", "brim", "wipe tower", "prime tower", "custom", "support")
+    g92_off_x = 0.0
+    g92_off_y = 0.0
+    g92_off_z = 0.0
+
+    def _extremos_segmento_o_arco(
+        ax0: float, ay0: float, ax1: float, ay1: float,
+        es_arc: bool, iof: float | None, jof: float | None, hor: bool,
+    ) -> tuple[float, float, float, float, float]:
+        if not es_arc or (iof is None and jof is None):
+            return min(ax0, ax1), max(ax0, ax1), min(ay0, ay1), max(ay0, ay1), math.hypot(ax1 - ax0, ay1 - ay0)
+        iv = iof or 0.0
+        jv = jof or 0.0
+        r = math.hypot(iv, jv)
+        if r <= 1e-6:
+            return min(ax0, ax1), max(ax0, ax1), min(ay0, ay1), max(ay0, ay1), math.hypot(ax1 - ax0, ay1 - ay0)
+        cx, cy = ax0 + iv, ay0 + jv
+        largo = longitud_arco_xy(ax0, ay0, ax1, ay1, iv, jv, hor)
+        if math.hypot(ax1 - ax0, ay1 - ay0) <= 1e-4:
+            return cx - r, cx + r, cy - r, cy + r, largo
+        xs = [ax0, ax1]
+        ys = [ay0, ay1]
+        a0 = math.atan2(ay0 - cy, ax0 - cx)
+        a1 = math.atan2(ay1 - cy, ax1 - cx)
+        two_pi = 2.0 * math.pi
+        if hor:
+            barrido = (a0 - a1) % two_pi
+            if barrido <= 1e-6:
+                barrido = two_pi
+            for ang in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
+                delta = (a0 - ang) % two_pi
+                if delta <= barrido + 1e-6:
+                    xs.append(cx + r * math.cos(ang))
+                    ys.append(cy + r * math.sin(ang))
+        else:
+            barrido = (a1 - a0) % two_pi
+            if barrido <= 1e-6:
+                barrido = two_pi
+            for ang in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
+                delta = (ang - a0) % two_pi
+                if delta <= barrido + 1e-6:
+                    xs.append(cx + r * math.cos(ang))
+                    ys.append(cy + r * math.sin(ang))
+        return min(xs), max(xs), min(ys), max(ys), largo
 
     iter_largos = iter(largos_bytes) if largos_bytes is not None else None
 
@@ -2050,6 +2193,7 @@ def _analizar_plan_desde_lineas(
                 byte_fin_por_capa[capa_num] = offset_bytes
             capa_num += 1
             capa_tiene_extrusion = False
+            tipo_linea_actual = None
             byte_inicio_por_capa[capa_num] = offset_bytes
             obj_idx_por_capa[capa_num] = obj_idx_actual
             tipos_vistos_capa = set()
@@ -2067,7 +2211,7 @@ def _analizar_plan_desde_lineas(
             if (
                 not usa_marcas_objeto
                 and z_max_obj_actual is not None
-                and (z_max_obj_actual - z_marc) > 1.0
+                and (z_max_obj_actual - z_marc) >= 0.15
             ):
                 obj_idx_actual += 1
                 z_max_obj_actual = z_marc
@@ -2083,6 +2227,7 @@ def _analizar_plan_desde_lineas(
         if s.startswith(";"):
             tipo_txt = extraer_tipo_linea_marcador(s)
             if capa_num > 0 and tipo_txt is not None:
+                tipo_linea_actual = tipo_txt
                 if tipo_txt not in tipos_vistos_capa:
                     tipos_vistos_capa.add(tipo_txt)
                     tipos_por_capa.setdefault(capa_num, []).append(tipo_txt)
@@ -2098,6 +2243,7 @@ def _analizar_plan_desde_lineas(
                     if nombre_obj not in obj_idx_por_nombre:
                         obj_idx_por_nombre[nombre_obj] = len(obj_idx_por_nombre) + 1
                     nuevo_idx = obj_idx_por_nombre[nombre_obj]
+                    nombre_obj_por_idx[nuevo_idx] = nombre_obj
                     if obj_nombre_actual is not None and nuevo_idx != obj_idx_actual:
                         z_max_obj_actual = None
                     obj_nombre_actual = nombre_obj
@@ -2121,6 +2267,7 @@ def _analizar_plan_desde_lineas(
                 if nombre_obj not in obj_idx_por_nombre:
                     obj_idx_por_nombre[nombre_obj] = len(obj_idx_por_nombre) + 1
                 nuevo_idx = obj_idx_por_nombre[nombre_obj]
+                nombre_obj_por_idx[nuevo_idx] = nombre_obj
                 if obj_nombre_actual is not None and nuevo_idx != obj_idx_actual:
                     z_max_obj_actual = None
                 obj_nombre_actual = nombre_obj
@@ -2173,10 +2320,15 @@ def _analizar_plan_desde_lineas(
                 if eje == "E":
                     e_prev = val_g92
                 elif eje == "X":
+                    if pos_x is not None:
+                        g92_off_x = (pos_x + g92_off_x) - val_g92
                     pos_x = val_g92
                 elif eje == "Y":
+                    if pos_y is not None:
+                        g92_off_y = (pos_y + g92_off_y) - val_g92
                     pos_y = val_g92
                 elif eje == "Z":
+                    g92_off_z = (z_actual + g92_off_z) - val_g92
                     z_actual = val_g92
             offset_bytes += largo_bytes
             continue
@@ -2291,7 +2443,63 @@ def _analizar_plan_desde_lineas(
                 z_por_capa[capa_num] = z_actual
 
             if tiene_e and de > 0:
-                movimientos_extrusion_count += 1
+                if capa_num >= 1 and pos_x is not None and pos_y is not None and nx is not None and ny is not None:
+                    px0 = pos_x + g92_off_x
+                    py0 = pos_y + g92_off_y
+                    px1 = nx + g92_off_x
+                    py1 = ny + g92_off_y
+                    pz_phys = z_por_capa.get(capa_num, z_actual + g92_off_z)
+                    oi_act = obj_idx_actual
+                    sx_min, sx_max, sy_min, sy_max, seg_len_real = _extremos_segmento_o_arco(
+                        px0, py0, px1, py1, es_arco, i_off, j_off, es_horario
+                    )
+                    if seg_len_real > 1e-4:
+                        movimientos_extrusion_count += 1
+                    es_aux_huella = bool(tipo_linea_actual and any(tok in tipo_linea_actual.lower() for tok in _tipos_aux_huella))
+                    if not es_aux_huella:
+                        bo = bounds_obj.get(oi_act)
+                        if bo is None:
+                            bounds_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max, pz_phys, pz_phys]
+                        else:
+                            bo[0] = min(bo[0], sx_min)
+                            bo[1] = max(bo[1], sx_max)
+                            bo[2] = min(bo[2], sy_min)
+                            bo[3] = max(bo[3], sy_max)
+                            bo[4] = min(bo[4], pz_phys)
+                            bo[5] = max(bo[5], pz_phys)
+                    xr = x_rango_por_capa.get(capa_num)
+                    if xr is None:
+                        x_rango_por_capa[capa_num] = [sx_min, sx_max]
+                    else:
+                        xr[0] = min(xr[0], sx_min)
+                        xr[1] = max(xr[1], sx_max)
+                    if not es_aux_huella and pz_phys > 0:
+                        z_c1_obj = z_primera_capa_por_obj.get(oi_act)
+                        if z_c1_obj is None:
+                            z_primera_capa_por_obj[oi_act] = pz_phys
+                            z_c1_obj = pz_phys
+                        if abs(pz_phys - z_c1_obj) <= 0.05:
+                            c1_largo_extr_mm += seg_len_real
+                            bo1 = c1_bounds_por_obj.get(oi_act)
+                            if bo1 is None:
+                                c1_bounds_por_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max]
+                            else:
+                                bo1[0] = min(bo1[0], sx_min)
+                                bo1[1] = max(bo1[1], sx_max)
+                                bo1[2] = min(bo1[2], sy_min)
+                                bo1[3] = max(bo1[3], sy_max)
+                            if c1_bounds is None:
+                                c1_bounds = [sx_min, sx_max, sy_min, sy_max]
+                            else:
+                                c1_bounds[0] = min(c1_bounds[0], sx_min)
+                                c1_bounds[1] = max(c1_bounds[1], sx_max)
+                                c1_bounds[2] = min(c1_bounds[2], sy_min)
+                                c1_bounds[3] = max(c1_bounds[3], sy_max)
+                            c1_tramos_vistos += 1
+                            if len(c1_tramos_muestra) < 96:
+                                c1_tramos_muestra.append([round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)])
+                            elif c1_tramos_vistos % max(2, c1_tramos_vistos // 96) == 0:
+                                c1_tramos_muestra[c1_tramos_vistos % 96] = [round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)]
                 if f_actual and f_actual > 0 and pos_x is not None and pos_y is not None and nx is not None and ny is not None:
                     if es_arco and (i_off is not None or j_off is not None):
                         dist = longitud_arco_xy(pos_x, pos_y, nx, ny, i_off or 0.0, j_off or 0.0, es_horario)
@@ -2343,7 +2551,7 @@ def _analizar_plan_desde_lineas(
     if capa_num > 0:
         byte_fin_por_capa[capa_num] = offset_bytes
 
-    formato_no_compatible = capa_num == 0 and movimientos_extrusion_count > 0
+    formato_no_compatible = (capa_num == 0) or (movimientos_extrusion_count == 0)
 
     tiempo_extr_total_s = 0.0
     for c in range(1, capa_num + 1):
@@ -2405,7 +2613,67 @@ def _analizar_plan_desde_lineas(
     if duracion_plan_s is None and r_inicial_min is not None:
         duracion_plan_s = round(r_inicial_min * 60.0, 1)
 
-    total_objetos = len(set(obj_idx_por_capa.values())) if obj_idx_por_capa else 0
+    total_objetos = len(bounds_obj) if bounds_obj else (len(set(obj_idx_por_capa.values())) if obj_idx_por_capa else 0)
+
+    # Silueta X-Z compacta (hasta 48 bandas ordenadas por Z para cualquier G-code)
+    perfil_xz_crudo: list[list[float]] = []
+    for c_k in sorted(x_rango_por_capa):
+        zc = z_por_capa.get(c_k)
+        if zc is not None and zc > 0:
+            xr = x_rango_por_capa[c_k]
+            perfil_xz_crudo.append([round(zc, 2), round(xr[0], 2), round(xr[1], 2), int(obj_idx_por_capa.get(c_k, 1))])
+    if len(perfil_xz_crudo) > 48:
+        paso_xz = max(1, len(perfil_xz_crudo) // 48)
+        perfil_xz = perfil_xz_crudo[::paso_xz]
+        if perfil_xz[-1] != perfil_xz_crudo[-1]:
+            perfil_xz.append(perfil_xz_crudo[-1])
+    else:
+        perfil_xz = perfil_xz_crudo
+
+    objetos_geom = [
+        {
+            "idx": oi,
+            "id": nombre_obj_por_idx.get(oi, f"pieza_{oi}"),
+            "x_min": round(bo[0], 2),
+            "x_max": round(bo[1], 2),
+            "y_min": round(bo[2], 2),
+            "y_max": round(bo[3], 2),
+            "z_min": round(bo[4], 2),
+            "z_max": round(bo[5], 2),
+        }
+        for oi, bo in sorted(bounds_obj.items())
+    ]
+    huella_capa1 = None
+    if c1_bounds is not None:
+        ax_mm = round(max(0.0, c1_bounds[1] - c1_bounds[0]), 2)
+        ay_mm = round(max(0.0, c1_bounds[3] - c1_bounds[2]), 2)
+        huella_capa1 = {
+            "x_min": round(c1_bounds[0], 2),
+            "x_max": round(c1_bounds[1], 2),
+            "y_min": round(c1_bounds[2], 2),
+            "y_max": round(c1_bounds[3], 2),
+            "ancho_x_mm": ax_mm,
+            "ancho_y_mm": ay_mm,
+            "largo_extrusion_mm": round(c1_largo_extr_mm, 1),
+            "tramos": c1_tramos_muestra,
+        }
+    huella_por_objeto = [
+        {
+            "idx": oi,
+            "id": nombre_obj_por_idx.get(oi, f"pieza_{oi}"),
+            "ancho_x_mm": round(max(0.0, b1[1] - b1[0]), 2),
+            "ancho_y_mm": round(max(0.0, b1[3] - b1[2]), 2),
+            "z_max_mm": round(bounds_obj[oi][5], 2) if oi in bounds_obj else None,
+        }
+        for oi, b1 in sorted(c1_bounds_por_obj.items())
+    ]
+    geometria_gcode = {
+        "disponible": bool(objetos_geom or perfil_xz),
+        "objetos": objetos_geom,
+        "perfil_xz": perfil_xz,
+        "huella_capa1": huella_capa1,
+        "huella_por_objeto": huella_por_objeto,
+    }
 
     return {
         "meta": meta,
@@ -2420,6 +2688,7 @@ def _analizar_plan_desde_lineas(
         "flujo_histograma_s": flujo_histograma_s,
         "flujo_histograma_bin_mm3s": HIST_FLUJO_BIN_MM3S,
         "flujo_max_por_slot_observado": flujo_por_slot_resumen,
+        "geometria_gcode": geometria_gcode,
         "boquilla_capa1_gcode_c": temp_boq_por_capa.get(1) or meta.get("boquilla_temp_capa1_c"),
         "boquilla_cuerpo_gcode_c": temp_boq_por_capa.get(2) or temp_boq_por_capa.get(3) or meta.get("boquilla_temp_c"),
         "flujo_pico_p98_mm3s": flujo_pico_p98,
@@ -2430,6 +2699,23 @@ def _analizar_plan_desde_lineas(
 
 def analizar_gcode_orca(ruta: str | Path) -> dict[str, Any]:
     """Analiza un G-code de OrcaSlicer en disco y devuelve metadatos, prueba detectada, traslados y plan físico."""
+    p = Path(ruta)
+    with p.open("rb") as fh_chk:
+        cab = fh_chk.read(4096)
+    es_gz = cab[:2] == b"\x1f\x8b" or p.name.lower().endswith(".gz")
+    if p.name.lower().endswith(".bgcode") or (not es_gz and (cab[:4] == b"GCDE" or b"\x00" in cab)):
+        sha16 = hashlib.sha256(cab).hexdigest()[:16]
+        meta_bin = leer_metadatos_lineas([], nombre=p.name, tamano_bytes=p.stat().st_size, sha256_16=sha16)
+        res_bin = _analizar_plan_desde_lineas([], meta_bin, {"reconocida": False}, largos_bytes=[])
+        res_bin["formato_no_compatible"] = True
+        res_bin["traslados"] = {
+            "secuencia": None,
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "z_hop_adicional_mm": None,
+            "estado": "NO_EVALUABLE",
+        }
+        return res_bin
     meta = leer_metadatos_gcode(ruta)
     prueba = orca_pruebas.reconocer_archivo(str(ruta))
     pares = iter_lineas_y_bytes_gcode(ruta, max_bytes=MAX_GCODE_UNCOMPRESSED_BYTES)
@@ -2439,16 +2725,17 @@ def analizar_gcode_orca(ruta: str | Path) -> dict[str, Any]:
         lineas_gen.append(txt)
         largos_gen.append(n_b)
     res = _analizar_plan_desde_lineas(lineas_gen, meta, prueba, largos_bytes=largos_gen)
-    if meta.get("secuencia_impresion") == "by object":
-        res["traslados"] = revisar_traslados_por_objeto(lineas_gen)
-    else:
+    sec_decl = meta.get("secuencia_impresion")
+    if sec_decl == "by layer":
         res["traslados"] = {
-            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "secuencia": "by layer",
             "traslados_riesgosos": [],
             "peor_holgura_mm": None,
             "z_hop_adicional_mm": None,
             "estado": "SIN_RIESGO",
         }
+    else:
+        res["traslados"] = revisar_traslados_por_objeto(lineas_gen)
     return res
 
 
@@ -2463,6 +2750,19 @@ def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dic
         max_mb = MAX_GCODE_UNCOMPRESSED_BYTES / (1024 * 1024)
         raise ErrorTamanoArchivo(f"G-code supera el límite de {max_mb:.0f} MB.")
     sha16 = hashlib.sha256(crudo).hexdigest()[:16]
+    es_binario = crudo[:4] == b"GCDE" or b"\x00" in crudo[:4096] or nombre.lower().endswith(".bgcode")
+    if es_binario:
+        meta_bin = leer_metadatos_lineas([], nombre=nombre, tamano_bytes=len(datos), sha256_16=sha16)
+        res_bin = _analizar_plan_desde_lineas([], meta_bin, {"reconocida": False}, largos_bytes=[])
+        res_bin["formato_no_compatible"] = True
+        res_bin["traslados"] = {
+            "secuencia": None,
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "z_hop_adicional_mm": None,
+            "estado": "NO_EVALUABLE",
+        }
+        return res_bin
     raw_lines = crudo.splitlines(keepends=True)
     for rb in raw_lines:
         if len(rb) > MAX_LINEA_BYTES:
@@ -2472,16 +2772,17 @@ def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dic
     meta = leer_metadatos_lineas(lineas, nombre=nombre, tamano_bytes=len(datos), sha256_16=sha16)
     prueba = orca_pruebas.reconocer(lineas)
     res = _analizar_plan_desde_lineas(lineas, meta, prueba, largos_bytes=largos)
-    if meta.get("secuencia_impresion") == "by object":
-        res["traslados"] = revisar_traslados_por_objeto(lineas)
-    else:
+    sec_decl = meta.get("secuencia_impresion")
+    if sec_decl == "by layer":
         res["traslados"] = {
-            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "secuencia": "by layer",
             "traslados_riesgosos": [],
             "peor_holgura_mm": None,
             "z_hop_adicional_mm": None,
             "estado": "SIN_RIESGO",
         }
+    else:
+        res["traslados"] = revisar_traslados_por_objeto(lineas)
     return res
 
 # ==========================================================================
@@ -3802,7 +4103,248 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-VERSION_MOTOR = "0.3.0"
+VERSION_MOTOR = "0.4.0"
+
+_RUTAS_ORCA: dict[str, dict[str, str]] = {
+    "TRASLADO_BAJO_POR_OBJETO": {
+        "lead_es": "Si el trabajo lo permite, prueba imprimir por capa.",
+        "lead_en": "If the job allows it, try printing by layer.",
+        "ruta_es": "Proceso › Otros › Ajustes especiales",
+        "ruta_en": "Process › Others › Special mode",
+        "ajuste_es": "Secuencia de impresión",
+        "ajuste_en": "Print sequence",
+        "de_es": "Por objeto",
+        "a_es": "Por capa",
+        "de_en": "By object",
+        "a_en": "By layer",
+        "nota_es": "Vuelve a laminar y revisa los desplazamientos en Previsualización. Si necesitas mantener Por objeto, revisa distribución, orden y traslados entre piezas.",
+        "nota_en": "Re-slice and check travels in Preview. If you need to keep By object, review part spacing, print order, and travels.",
+        "corto_es": "Cambia a Por capa · Proceso › Otros",
+        "corto_en": "Switch to By layer · Process › Others",
+        "icono": "collision",
+    },
+    "BOQUILLA_LATON_ABRASIVO": {
+        "lead_es": "Revisa si tu boquilla física admite material abrasivo.",
+        "lead_en": "Check whether your installed nozzle supports abrasive filament.",
+        "ruta_es": "Impresora › Extrusor › Información básica",
+        "ruta_en": "Printer › Extruder › Basic information",
+        "ajuste_es": "Tipo de boquilla",
+        "ajuste_en": "Nozzle type",
+        "de_es": "Latón",
+        "a_es": "Acero endurecido",
+        "de_en": "Brass",
+        "a_en": "Hardened steel",
+        "nota_es": "Instala una boquilla de acero endurecido (o carburo) y actualiza el perfil antes de laminar.",
+        "nota_en": "Install a hardened steel (or carbide) nozzle and update the printer profile before slicing.",
+        "corto_es": "Cambia a acero endurecido · Extrusor",
+        "corto_en": "Switch to hardened steel · Extruder",
+        "icono": "nozzle",
+    },
+    "DISCREPANCIA_BOQUILLA_PERFIL": {
+        "lead_es": "Confirma la boquilla instalada y vuelve a laminar.",
+        "lead_en": "Confirm the installed nozzle and re-slice.",
+        "ruta_es": "Impresora › Extrusor",
+        "ruta_en": "Printer › Extruder",
+        "ajuste_es": "Diámetro / material de boquilla",
+        "ajuste_en": "Nozzle diameter / type",
+        "de_es": "G-code",
+        "a_es": "Perfil activo",
+        "de_en": "G-code",
+        "a_en": "Active profile",
+        "nota_es": "El G-code no coincide con la boquilla declarada en tu perfil actual.",
+        "nota_en": "The G-code nozzle does not match your active OrcaSlicer profile.",
+        "corto_es": "Confirma boquilla y vuelve a laminar",
+        "corto_en": "Confirm nozzle and re-slice",
+        "icono": "nozzle",
+    },
+    "VENTILADOR_ALTO_TECNICO": {
+        "lead_es": "Reduce el enfriamiento constante en capas normales.",
+        "lead_en": "Lower constant part cooling on standard layers.",
+        "ruta_es": "Filamento › Refrigeración › Velocidad del ventilador",
+        "ruta_en": "Filament › Cooling › Part cooling fan",
+        "ajuste_es": "Velocidad del ventilador",
+        "ajuste_en": "Fan speed",
+        "de_es": "Alto",
+        "a_es": "≤ 35 %",
+        "de_en": "High",
+        "a_en": "≤ 35%",
+        "nota_es": "Conserva enfriamiento mayor sólo para puentes o voladizos pronunciados.",
+        "nota_en": "Keep higher fan speeds limited to bridges or steep overhangs.",
+        "corto_es": "Bájalo a ≤ 35 % · Refrigeración",
+        "corto_en": "Lower to ≤ 35% · Cooling",
+        "icono": "fan",
+    },
+    "VENTILADOR_APAGADO_PLA": {
+        "lead_es": "Activa el ventilador de capa para PLA.",
+        "lead_en": "Enable part cooling fan for PLA.",
+        "ruta_es": "Filamento › Refrigeración › Velocidad del ventilador",
+        "ruta_en": "Filament › Cooling › Part cooling fan",
+        "ajuste_es": "Velocidad del ventilador",
+        "ajuste_en": "Fan speed",
+        "de_es": "0 %",
+        "a_es": "60–100 %",
+        "de_en": "0%",
+        "a_en": "60–100%",
+        "nota_es": "En PLA el enfriamiento ayuda a sostener voladizos y puentes.",
+        "nota_en": "Cooling helps PLA hold bridges and overhangs cleanly.",
+        "corto_es": "Activa ventilador · Refrigeración",
+        "corto_en": "Enable cooling fan · Cooling",
+        "icono": "fan",
+    },
+    "SALTO_TERMICO_C1_C2": {
+        "lead_es": "Acerca la temperatura de la capa 1 a la del cuerpo.",
+        "lead_en": "Bring layer 1 and body nozzle temperatures closer.",
+        "ruta_es": "Filamento › Temperatura de impresión",
+        "ruta_en": "Filament › Print temperature",
+        "ajuste_es": "Diferencia Capa 1 → cuerpo",
+        "ajuste_en": "Layer 1 → body delta",
+        "de_es": "≥ 20 °C",
+        "a_es": "< 20 °C",
+        "de_en": "≥ 20 °C",
+        "a_en": "< 20 °C",
+        "nota_es": "Un salto menor evita que las primeras capas del cuerpo extruyan mientras el hotend sigue bajando.",
+        "nota_en": "A smaller delta avoids extruding early body layers while the hotend is still cooling down.",
+        "corto_es": "Reduce salto < 20 °C · Temperatura",
+        "corto_en": "Keep delta < 20 °C · Temperature",
+        "icono": "temp",
+    },
+    "CAMA_FRIA_MATERIAL_TECNICO": {
+        "lead_es": "Sube la temperatura de cama según el material.",
+        "lead_en": "Raise bed temperature for this polymer.",
+        "ruta_es": "Filamento › Filamento › Temperatura de cama",
+        "ruta_en": "Filament › Filament › Bed temperature",
+        "ajuste_es": "Cama",
+        "ajuste_en": "Bed temp",
+        "de_es": "≤ 50 °C",
+        "a_es": "Según ficha",
+        "de_en": "≤ 50 °C",
+        "a_en": "Per datasheet",
+        "nota_es": "Comprueba la hoja técnica del filamento para tu placa de impresión.",
+        "nota_en": "Check the filament datasheet for your build plate.",
+        "corto_es": "Sube temp. de cama · Filamento",
+        "corto_en": "Raise bed temp · Filament",
+        "icono": "temp",
+    },
+    "PLA_CAMA_ALTA_MULTIMATERIAL": {
+        "lead_es": "Confirma qué material toca la cama y el uso del PLA.",
+        "lead_en": "Confirm which material prints layer 1 and how PLA is used.",
+        "ruta_es": "Filamento › Temperatura de cama / Soporte",
+        "ruta_en": "Filament › Bed temperature / Support",
+        "ajuste_es": "Cama para PLA",
+        "ajuste_en": "Bed for PLA",
+        "de_es": "≥ 75 °C",
+        "a_es": "55–65 °C",
+        "de_en": "≥ 75 °C",
+        "a_en": "55–65 °C",
+        "nota_es": "Si el PLA sólo es interfaz de soporte, verifica la purga y la ventilación de la cámara.",
+        "nota_en": "If PLA is support-interface only, verify purge and chamber ventilation.",
+        "corto_es": "Revisa cama ≥ 75 °C con PLA",
+        "corto_en": "Check ≥ 75 °C bed with PLA",
+        "icono": "temp",
+    },
+    "CAPA_EXCEDE_BOQUILLA": {
+        "lead_es": "Reduce la altura de capa por debajo del 75 % de la boquilla.",
+        "lead_en": "Lower layer height to ≤ 75% of nozzle diameter.",
+        "ruta_es": "Proceso › Calidad › Altura de capa",
+        "ruta_en": "Process › Quality › Layer height",
+        "ajuste_es": "Altura de capa",
+        "ajuste_en": "Layer height",
+        "de_es": "> 90 %",
+        "a_es": "≤ 75 %",
+        "de_en": "> 90%",
+        "a_en": "≤ 75%",
+        "nota_es": "Capas mayores al 80–90 % de la boquilla reducen el área de contacto entre cordones.",
+        "nota_en": "Layers above 80–90% of nozzle diameter reduce inter-layer contact area.",
+        "corto_es": "Baja altura de capa · Calidad",
+        "corto_en": "Lower layer height · Quality",
+        "icono": "layers",
+    },
+    "CAPA_ALTA_BOQUILLA": {
+        "lead_es": "Revisa si puedes bajar la altura de capa a ≤ 75 %.",
+        "lead_en": "Check if you can lower layer height to ≤ 75%.",
+        "ruta_es": "Proceso › Calidad › Altura de capa",
+        "ruta_en": "Process › Quality › Layer height",
+        "ajuste_es": "Altura de capa",
+        "ajuste_en": "Layer height",
+        "de_es": "> 75 %",
+        "a_es": "≤ 75 %",
+        "de_en": "> 75%",
+        "a_en": "≤ 75%",
+        "nota_es": "En piezas funcionales una capa ≤ 75 % mejora el aplastamiento entre capas.",
+        "nota_en": "For structural parts, ≤ 75% improves bead squishing between layers.",
+        "corto_es": "Revisa altura de capa · Calidad",
+        "corto_en": "Check layer height · Quality",
+        "icono": "layers",
+    },
+    "FLUJO_SOBRE_LIMITE_PERFIL": {
+        "lead_es": "Reduce la velocidad o revisa el límite por slot activo.",
+        "lead_en": "Lower speed or check each active slot's volumetric cap.",
+        "ruta_es": "Filamento › Velocidad volumétrica máxima",
+        "ruta_en": "Filament › Max volumetric speed",
+        "ajuste_es": "Límite volumétrico / Velocidad",
+        "ajuste_en": "Volumetric cap / Speed",
+        "de_es": "Excedido",
+        "a_es": "Dentro de límite",
+        "de_en": "Exceeded",
+        "a_en": "Within limit",
+        "nota_es": "Comprueba que ningún script de posprocesado altere las velocidades F.",
+        "nota_en": "Verify no post-processing script overrides F feedrates.",
+        "corto_es": "Baja velocidad o revisa límite",
+        "corto_en": "Lower speed or check cap",
+        "icono": "flow",
+    },
+    "FLUJO_MAX_EXCEDE_MEDIDO": {
+        "lead_es": "Reduce la velocidad para respetar tu tope medido.",
+        "lead_en": "Lower speed to stay within your measured cap.",
+        "ruta_es": "Filamento › Velocidad volumétrica máxima",
+        "ruta_en": "Filament › Max volumetric speed",
+        "ajuste_es": "Velocidad volumétrica máx.",
+        "ajuste_en": "Max volumetric speed",
+        "de_es": "Sobre tu prueba",
+        "a_es": "≤ tu objetivo",
+        "de_en": "Above test",
+        "a_en": "≤ target cap",
+        "nota_es": "El pico del G-code supera tu techo medido con vernier.",
+        "nota_en": "G-code peak flow exceeds your measured caliper ceiling.",
+        "corto_es": "Reduce flujo a tu techo medido",
+        "corto_en": "Lower flow to measured cap",
+        "icono": "flow",
+    },
+    "PA_ALTO_POSIBLE_BOWDEN": {
+        "lead_es": "Confirma si la impresora es extrusor directo o Bowden.",
+        "lead_en": "Confirm whether the printer is direct drive or Bowden.",
+        "ruta_es": "Filamento › Filamento › Presión de avance",
+        "ruta_en": "Filament › Filament › Pressure advance",
+        "ajuste_es": "Pressure Advance",
+        "ajuste_en": "Pressure Advance",
+        "de_es": "> 0.12",
+        "a_es": "0.02–0.08 (directo)",
+        "de_en": "> 0.12",
+        "a_en": "0.02–0.08 (direct)",
+        "nota_es": "En extrusor directo un PA alto puede abrir huecos en esquinas.",
+        "nota_en": "High PA on direct drive can leave corner gaps.",
+        "corto_es": "Revisa Pressure Advance · Filamento",
+        "corto_en": "Check Pressure Advance · Filament",
+        "icono": "flow",
+    },
+    "TRASLADOS_COBERTURA_PARCIAL": {
+        "lead_es": "Revisa los traslados en Previsualización antes de imprimir.",
+        "lead_en": "Inspect travels in Preview before printing.",
+        "ruta_es": "Previsualización › Tipo de línea › Traslados",
+        "ruta_en": "Preview › Line Type › Travel",
+        "ajuste_es": "Revisión manual",
+        "ajuste_en": "Manual check",
+        "de_es": "Cobertura parcial",
+        "a_es": "Verificado",
+        "de_en": "Partial coverage",
+        "a_en": "Verified",
+        "nota_es": "El archivo superó 250,000 segmentos del mapa geométrico; los últimos traslados no se comprobaron.",
+        "nota_en": "File exceeded the 250,000-segment map cap; later travels were not checked.",
+        "corto_es": "Revisa traslados en Preview",
+        "corto_en": "Check travels in Preview",
+        "icono": "collision",
+    },
+}
 
 # Constantes con nombre (alineadas con core/analisis_capas.py y decisiones v0.1)
 FACTOR_CALIDAD = 0.70
@@ -4077,27 +4619,26 @@ def diagnosticar(
         primero = lista_tr[0]
         tras_cc = " tras cambio de filamento" if primero.get("cambio_color") else ""
         n_tr = len(lista_tr)
-        nota_zhop = (
-            f" Recomendación: eleva Z-hop adicional al menos +{z_hop_adic:.2f} mm, vuelve a laminar y verifica la trayectoria."
-            if z_hop_adic is not None
-            else " Recomendación: aumenta Z-hop, vuelve a laminar y verifica la trayectoria."
+        nota_acc = (
+            " Si el trabajo lo permite, prueba cambiar Secuencia de impresión de Por objeto a Por capa (Proceso › Otros › Ajustes especiales) "
+            "o revisa distribución, orden y traslados en Previsualización."
         )
         if peor_h is not None and peor_h < 0.0:
             pref_tr = (
-                f"1 traslado presenta posible interferencia ({peor_h:.2f} mm) contra una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_zhop}"
+                f"1 traslado presenta posible interferencia ({peor_h:.2f} mm) contra una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_acc}"
                 if n_tr == 1
-                else f"{n_tr} traslados presentan posible interferencia (hasta {peor_h:.2f} mm) contra una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_zhop}"
+                else f"{n_tr} traslados presentan posible interferencia (hasta {peor_h:.2f} mm) contra una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_acc}"
             )
             tit_tr = f"Posible interferencia entre objetos ({peor_h:.2f} mm)"
         elif peor_h is not None:
             pref_tr = (
-                f"1 traslado pasa a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_zhop}"
+                f"1 traslado pasa a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_acc}"
                 if n_tr == 1
-                else f"{n_tr} traslados pasan a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_zhop}"
+                else f"{n_tr} traslados pasan a solo {peor_h:.2f} mm sobre una pieza terminada{tras_cc} (primera en línea {primero.get('linea')}).{nota_acc}"
             )
             tit_tr = f"Holgura baja entre objetos ({peor_h:.2f} mm)"
         else:
-            pref_tr = f"{n_tr} traslado(s) cruzan a < 1.0 mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_zhop}"
+            pref_tr = f"{n_tr} traslado(s) cruzan a < 1.0 mm sobre una pieza terminada{tras_cc} (línea {primero.get('linea')}).{nota_acc}"
             tit_tr = "Posible interferencia entre objetos"
         avisos_r1.append({
             "codigo": "TRASLADO_BAJO_POR_OBJETO",
@@ -4118,6 +4659,26 @@ def diagnosticar(
             "detalle": (
                 "El archivo superó el límite de 250,000 segmentos del mapa 2D por objeto; "
                 "los traslados posteriores no quedaron cubiertos. Revisa la vista previa en OrcaSlicer antes de imprimir."
+            ),
+            "origen": "G-CODE",
+        })
+    elif (
+        not es_solo_perfil
+        and not formato_no_compat
+        and traslados_info.get("estado") == "NO_EVALUABLE"
+        and traslados_info.get("secuencia") is None
+        and not traslados_info.get("traslados_riesgosos")
+    ):
+        # Sin print_sequence declarado no asumimos «by layer» ni devolvemos verde ciego
+        _subir_color("AMARILLO")
+        avisos_r1.append({
+            "codigo": "SECUENCIA_NO_DECLARADA",
+            "severidad": "AMARILLO",
+            "categoria": "FALTANTE",
+            "titulo": "Secuencia de impresión no declarada (traslados no evaluables)",
+            "detalle": (
+                "El G-code no incluye `print_sequence`; no se pudo confirmar si se laminó por capa o por objeto. "
+                "Revisa los desplazamientos en Previsualización."
             ),
             "origen": "G-CODE",
         })
@@ -4199,16 +4760,23 @@ def diagnosticar(
                 "origen": "G-CODE+DECLARADO",
             })
 
-    # R1.4 Cama fría o cámara en materiales propensos a deformación (M12: cámara independiente de CSV)
-    cama_c = meta.get("cama_temp_c")
+    # R1.4 Cama fría o cámara en materiales propensos a deformación (priorizar consignas efectivas por capa)
+    camas_capas_reales = [
+        float(c["cama_pedida_c"])
+        for c in (analisis_gcode.get("capas_plan") or [])
+        if c.get("cama_pedida_c") is not None and float(c["cama_pedida_c"]) > 0
+    ]
+    cama_meta = meta.get("cama_temp_c")
+    cama_c = max(camas_capas_reales) if camas_capas_reales else cama_meta
+    cama_min_efectiva = min(camas_capas_reales) if camas_capas_reales else cama_meta
     tiene_camara_tel = bool(tiene_tel and telemetria.get("camara_med_c") is not None)
     if familia_mat in MATERIALES_CAMARA:
-        if cama_c is not None and cama_c <= 50:
+        if cama_min_efectiva is not None and cama_min_efectiva <= 50:
             _subir_color("ROJO")
             avisos_r1.append({
                 "codigo": "CAMA_FRIA_MATERIAL_TECNICO",
                 "severidad": "ROJO",
-                "titulo": f"Cama a {cama_c:.0f} °C para {familia_mat.upper()}",
+                "titulo": f"Cama a {cama_min_efectiva:.0f} °C para {familia_mat.upper()}",
                 "detalle": "Temperatura muy baja para este polímero: alto riesgo de despegue.",
                 "origen": "G-CODE",
             })
@@ -4318,9 +4886,11 @@ def diagnosticar(
                 capa_pico_max = c_idx
 
     flujo_lim_meta = hw.get("flujo_perfil_normal_mm3s") or meta.get("flujo_max_perfil_mm3s")
+    flujos_slots_obs = analisis_gcode.get("flujo_max_por_slot_observado") or []
+    es_min_multislot = bool(meta.get("flujo_perfil_es_minimo_multislot"))
     capas_topadas_lista: list[int] = []
     capas_exceso_lista: list[int] = []
-    if flujo_lim_meta and flujo_lim_meta > 0:
+    if flujo_lim_meta and flujo_lim_meta > 0 and not (es_min_multislot and flujos_slots_obs):
         capas_topadas_lista = [
             int(p["capa"]) for p in serie_flujo_capas_pre if float(p["flujo_mm3s"]) >= float(flujo_lim_meta) * 0.92
         ]
@@ -4331,17 +4901,23 @@ def diagnosticar(
     capas_exceso_fin = max(capas_exceso_lista) if capas_exceso_lista else None
     capas_topadas_inicio = min(capas_topadas_lista) if capas_topadas_lista else None
     capas_topadas_fin = max(capas_topadas_lista) if capas_topadas_lista else None
-    exceso_pct = (
-        round(((pico_max_slice - flujo_lim_meta) / flujo_lim_meta) * 100.0, 1)
-        if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta * 1.15)
-        else None
-    )
+    if es_min_multislot and flujos_slots_obs:
+        excesos_tmp = [
+            ((float(s["flujo_max_observado_mm3s"]) - float(s["limite_perfil_mm3s"])) / float(s["limite_perfil_mm3s"])) * 100.0
+            for s in flujos_slots_obs
+            if s.get("excede_limite_heuristico") and s.get("limite_perfil_mm3s")
+        ]
+        exceso_pct = round(max(excesos_tmp), 1) if excesos_tmp else None
+    else:
+        exceso_pct = (
+            round(((pico_max_slice - flujo_lim_meta) / flujo_lim_meta) * 100.0, 1)
+            if (pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0 and pico_max_slice > flujo_lim_meta * 1.15)
+            else None
+        )
 
-    # Sólo alertar si el G-code supera en > 15 % el límite declarado (tolerancia heurística +15 %)
-    flujos_slots_obs = analisis_gcode.get("flujo_max_por_slot_observado") or []
-    es_min_multislot = bool(meta.get("flujo_perfil_es_minimo_multislot"))
+    # Sólo alertar si un slot supera en > 15 % SU PROPIO límite declarado (nunca mezclar límite de otro slot)
     flujo_exceso_perfil_detectado = False
-    if not es_prueba_flujo and es_min_multislot and flujos_slots_obs:
+    if not es_prueba_flujo and flujos_slots_obs:
         excesos_slot = [s for s in flujos_slots_obs if s.get("excede_limite_heuristico")]
         if excesos_slot:
             flujo_exceso_perfil_detectado = True
@@ -4359,7 +4935,7 @@ def diagnosticar(
                 "detalle": f"Exceso detectado por slot activo (tolerancia heurística +15 %): {det_slots}. Revisa el perfil o scripts de posprocesado.",
                 "origen": "G-CODE",
             })
-    elif not es_prueba_flujo and pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0:
+    elif not es_prueba_flujo and not flujos_slots_obs and pico_max_slice is not None and flujo_lim_meta and flujo_lim_meta > 0:
         if pico_max_slice > flujo_lim_meta * TOLERANCIA_HEURISTICA_PERFIL:
             flujo_exceso_perfil_detectado = True
             _subir_color("AMARILLO")
@@ -4400,6 +4976,9 @@ def diagnosticar(
     }
     for av in avisos_r1:
         av.setdefault("categoria", "HALLAZGO")
+        ruta_av = _RUTAS_ORCA.get(str(av.get("codigo") or ""))
+        if ruta_av is not None:
+            av["accion_orca"] = dict(ruta_av)
     avisos_r1.sort(
         key=lambda a: (
             0 if a.get("severidad") == "ROJO" else 1,
@@ -4787,15 +5366,14 @@ def diagnosticar(
             "origen": "DECLARADO",
         }
     else:
-        accion_zhop = (
-            f"Eleva Z-hop adicional al menos +{z_hop_adic:.2f} mm, vuelve a laminar y verifica la trayectoria."
-            if z_hop_adic is not None
-            else "Aumenta Z-hop, vuelve a laminar y verifica el orden de impresión por objeto."
+        accion_by_obj = (
+            "Si el trabajo lo permite, cambia Secuencia de impresión a Por capa (Proceso › Otros › Ajustes especiales) "
+            "o revisa distribución, orden y traslados en Previsualización."
         )
         _acciones_r1 = {
             "FORMATO_NO_COMPATIBLE": "Verifica que el G-code incluya marcadores de capa (;LAYER_CHANGE / ; CHANGE_LAYER).",
             "DISCREPANCIA_BOQUILLA_PERFIL": "Confirma la boquilla instalada físicamente en la impresora y vuelve a laminar con el perfil correcto.",
-            "TRASLADO_BAJO_POR_OBJETO": accion_zhop,
+            "TRASLADO_BAJO_POR_OBJETO": accion_by_obj,
             "TRASLADOS_COBERTURA_PARCIAL": "Revisa manualmente los traslados entre objetos en la vista previa de OrcaSlicer antes de imprimir.",
             "BOQUILLA_LATON_ABRASIVO": "Cambia a boquilla de acero endurecido en tu impresora y perfil antes de imprimir.",
             "CAPA_EXCEDE_BOQUILLA": "Baja la altura de capa a ≤ 75 % del diámetro de la boquilla.",
@@ -4893,10 +5471,14 @@ def diagnosticar(
     obj_pct_raw = _num_valido(med.get("objetivo_pct"))
     objetivo_pct = int(round(max(50.0, min(95.0, obj_pct_raw)))) if obj_pct_raw is not None else int(round(FACTOR_VELOCIDAD * 100))
 
-    declarado_mm3s = round(float(flujo_perfil_ref), 2) if (flujo_perfil_ref is not None and _num_valido(flujo_perfil_ref) is not None) else None
+    declarado_mm3s = (
+        round(float(flujo_perfil_ref), 2)
+        if (flujo_perfil_ref is not None and _num_valido(flujo_perfil_ref) is not None and float(flujo_perfil_ref) > 0)
+        else None
+    )
     origen_declarado = (
-        "DECLARADO" if hw.get("flujo_perfil_normal_mm3s") is not None
-        else ("G-CODE" if meta.get("flujo_max_perfil_mm3s") is not None else "NO_EVALUABLE")
+        "DECLARADO" if (declarado_mm3s is not None and hw.get("flujo_perfil_normal_mm3s") is not None)
+        else ("G-CODE" if (declarado_mm3s is not None and meta.get("flujo_max_perfil_mm3s") is not None) else "NO_EVALUABLE")
     )
 
     p98_val = _num_valido(analisis_gcode.get("flujo_pico_p98_mm3s"))
@@ -4979,6 +5561,7 @@ def diagnosticar(
                 f"Aunque el percentil P98 sea {gcode_p98_mm3s:.1f} mm³/s" if gcode_p98_mm3s is not None else "Hay tramos por encima del límite"
             ) + ", el máximo real de extrusión excede tu referencia medida.",
             "origen": "DERIVADO",
+            "accion_orca": dict(_RUTAS_ORCA["FLUJO_MAX_EXCEDE_MEDIDO"]),
         })
         avisos_r1.sort(
             key=lambda a: (
@@ -5119,7 +5702,85 @@ def diagnosticar(
     colores_origen = "DECLARADO" if hw.get("colores_filamento") else ("G-CODE" if meta.get("colores_filamento") else "NO_EVALUABLE")
     imagen_imp = hw.get("imagen_impresora") or {"disponible": False, "data_uri": None, "origen": "SVG_RESPALDO", "archivo": None}
 
-    return {
+    # Honestidad multislot: detectar slots activos cuyo límite volumétrico no está declarado en el perfil
+    slots_sin_limite_flujo: list[dict[str, Any]] = [
+        {
+            "slot": int(s["slot"]),
+            "material": s.get("material"),
+            "flujo_max_observado_mm3s": s.get("flujo_max_observado_mm3s"),
+        }
+        for s in flujos_slots_obs
+        if s.get("limite_perfil_mm3s") is None and (s.get("flujo_max_observado_mm3s") or 0) > 0
+    ]
+
+    # Geometría observable de trayectorias (Alzado X-Z, Capa 1 X-Y, cruces ordenados por peor holgura y H/base por pieza)
+    geom_gcode = analisis_gcode.get("geometria_gcode") or {}
+    geom_objs_tr = traslados_info.get("geometria_objetos") or []
+    geom_objs = geom_objs_tr if geom_objs_tr else (geom_gcode.get("objetos") or [])
+    huella_c1 = geom_gcode.get("huella_capa1")
+    huella_por_obj = geom_gcode.get("huella_por_objeto") or []
+    z_max_geom = analisis_gcode.get("z_max_mm")
+    rel_altura_base: float | None = None
+    ratios_obj: list[float] = []
+    for ho in huella_por_obj:
+        z_o = ho.get("z_max_mm")
+        min_l = min(float(ho.get("ancho_x_mm") or 0.0), float(ho.get("ancho_y_mm") or 0.0))
+        if z_o and z_o > 0 and min_l >= 1.0:
+            ratios_obj.append(float(z_o) / min_l)
+    if ratios_obj:
+        rel_altura_base = round(max(ratios_obj), 2)
+    elif huella_c1 and len(geom_objs) <= 1 and z_max_geom and z_max_geom > 0:
+        min_lado = min(float(huella_c1.get("ancho_x_mm") or 0.0), float(huella_c1.get("ancho_y_mm") or 0.0))
+        if min_lado >= 1.0:
+            rel_altura_base = round(float(z_max_geom) / min_lado, 2)
+    brim_tipo = meta.get("brim_type")
+    tiene_brim = bool(brim_tipo and str(brim_tipo).strip().lower() not in ("no_brim", "none", "0", "false", ""))
+    traslados_ord = sorted(
+        (traslados_info.get("traslados_riesgosos") or []),
+        key=lambda t: (float(t.get("holgura_mm") if t.get("holgura_mm") is not None else 0.0), int(t.get("linea") or 0)),
+    )
+    cruces_geom = [
+        {
+            "linea": t.get("linea"),
+            "capa": t.get("capa"),
+            "holgura_mm": t.get("holgura_mm"),
+            "pieza_sobre": t.get("pieza_sobre"),
+            "z_pieza_sobre": t.get("z_pieza_sobre"),
+            "cambio_color": bool(t.get("cambio_color")),
+            "x0": t.get("x0"),
+            "y0": t.get("y0"),
+            "z0": t.get("z0"),
+            "x1": t.get("x1"),
+            "y1": t.get("y1"),
+            "z1": t.get("z1"),
+        }
+        for t in traslados_ord[:12]
+    ]
+    sec_real = traslados_info.get("secuencia") or meta.get("secuencia_impresion")
+    geometria_trayectorias = {
+        "disponible": bool(geom_objs or geom_gcode.get("perfil_xz") or cruces_geom),
+        "secuencia": sec_real,
+        "estado_traslados": traslados_info.get("estado"),
+        "objetos": geom_objs,
+        "perfil_xz": geom_gcode.get("perfil_xz") or [],
+        "huella_capa1": huella_c1,
+        "huella_por_objeto": huella_por_obj,
+        "cruces": cruces_geom,
+        "total_cruces": len(traslados_ord),
+        "peor_holgura_mm": traslados_info.get("peor_holgura_mm"),
+        "altura_max_mm": z_max_geom,
+        "relacion_altura_base": rel_altura_base,
+        "brim_type": brim_tipo,
+        "tiene_brim": tiene_brim,
+        "cobertura_parcial": bool(traslados_info.get("cobertura_parcial")),
+    }
+
+    if avisos_r1 and "accion_orca" not in cuello:
+        prim_av_ruta = avisos_r1[0].get("accion_orca")
+        if prim_av_ruta:
+            cuello["accion_orca"] = dict(prim_av_ruta)
+
+    resultado_final = {
         "version": VERSION_MOTOR,
         "generado_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "capa_evaluacion": "CAPA_2_TELEMETRIA" if tiene_tel else "CAPA_1_SOLO_GCODE",
@@ -5166,6 +5827,7 @@ def diagnosticar(
             "fan_min_pct": fan_min,
             "fan_max_pct": fan_max,
             "retraccion_mm": meta.get("retraccion_mm"),
+            "brim_type": brim_tipo,
             "total_parametros_gcode": meta.get("total_parametros_gcode"),
             "pipeline_activo": hw.get("pipeline_activo"),
             "session_id": telemetria.get("session_id") if tiene_tel else None,
@@ -5220,6 +5882,7 @@ def diagnosticar(
             "flujo_perfil_es_minimo_multislot": es_min_multislot,
             "flujo_exceso_perfil_detectado": flujo_exceso_perfil_detectado,
             "flujo_max_por_slot_observado": flujos_slots_obs,
+            "slots_sin_limite_flujo": slots_sin_limite_flujo,
             "pico_p98_mm3s": analisis_gcode.get("flujo_pico_p98_mm3s"),
             "pico_max_mm3s": round(pico_max_slice, 2) if pico_max_slice is not None else None,
             "capa_pico_max": capa_pico_max,
@@ -5232,10 +5895,235 @@ def diagnosticar(
             "exceso_pct": exceso_pct,
             "puntos": serie_flujo_capas,
         },
+        "geometria_trayectorias": geometria_trayectorias,
         "margen_operativo": margen_operativo,
         "inspeccion_altura": inspeccion_altura,
         "capas_inspeccion": capas_inspeccion,
         "limites": limites,
+    }
+    resultado_final["resumen_tarjetita"] = construir_resumen_tarjetita(resultado_final)
+    return resultado_final
+
+
+def construir_resumen_tarjetita(resultado: dict[str, Any]) -> dict[str, Any]:
+    """Construye el resumen ultra-minimalista (Nivel 1 · 296 px) desde un diagnóstico completo."""
+    ctx = resultado.get("contexto") or {}
+    sem = resultado.get("semaforo_prevuelo") or {}
+    avisos_todos = sem.get("avisos") or []
+    hallazgos_reales = [a for a in avisos_todos if a.get("categoria") != "FALTANTE"]
+    faltantes = [a for a in avisos_todos if a.get("categoria") == "FALTANTE"]
+    geom = resultado.get("geometria_trayectorias") or {}
+    gflow = resultado.get("grafica_flujo_capas") or {}
+    margen = resultado.get("margen_operativo") or {}
+    cuello = resultado.get("cuello_botella") or {}
+    slots_sin_lim = gflow.get("slots_sin_limite_flujo") or []
+    es_solo_perfil = bool(ctx.get("solo_perfil"))
+
+    items: list[dict[str, Any]] = []
+    for av in hallazgos_reales:
+        cod = str(av.get("codigo") or "")
+        ruta = av.get("accion_orca") or _RUTAS_ORCA.get(cod) or {}
+        tit_es = str(av.get("titulo") or "Revisa ajuste")
+        tit_en = tit_es
+        if cod == "TRASLADO_BAJO_POR_OBJETO":
+            tit_es = "Posible choque de boquilla"
+            tit_en = "Possible nozzle interference"
+        elif cod == "BOQUILLA_LATON_ABRASIVO":
+            tit_es = "Abrasivo en boquilla de latón"
+            tit_en = "Abrasive on brass nozzle"
+        elif cod == "VENTILADOR_ALTO_TECNICO":
+            mat = ctx.get("familia_material") or "técnico"
+            fval = ctx.get("fan_min_pct") or ctx.get("fan_max_pct")
+            tit_es = f"Ventilador alto en {mat}" + (f" ({fval:.0f} %)" if fval is not None else "")
+            tit_en = f"High cooling fan on {mat}" + (f" ({fval:.0f}%)" if fval is not None else "")
+        elif cod == "VENTILADOR_APAGADO_PLA":
+            tit_es = "Ventilador en 0 % para PLA"
+            tit_en = "Part fan at 0% for PLA"
+        elif cod == "SALTO_TERMICO_C1_C2":
+            tit_es = "Salto térmico tras capa 1"
+            tit_en = "Temp drop after layer 1"
+        elif cod == "TRASLADOS_COBERTURA_PARCIAL":
+            tit_es = "Revisión geométrica parcial"
+            tit_en = "Partial travel coverage"
+        elif cod == "FLUJO_SOBRE_LIMITE_PERFIL":
+            tit_es = "Flujo sobre límite del perfil"
+            tit_en = "Flow exceeds profile cap"
+        elif cod == "FLUJO_MAX_EXCEDE_MEDIDO":
+            tit_es = "Pico rebasa tu techo medido"
+            tit_en = "Peak exceeds measured cap"
+        elif cod == "FORMATO_NO_COMPATIBLE":
+            tit_es = "Formato G-code no compatible"
+            tit_en = "Unsupported G-code format"
+        elif cod == "DISCREPANCIA_BOQUILLA_PERFIL":
+            tit_es = "Boquilla no coincide con perfil"
+            tit_en = "Nozzle mismatch vs. profile"
+        elif cod == "PLA_CAMA_ALTA_MULTIMATERIAL":
+            tit_es = "PLA en cama caliente"
+            tit_en = "PLA on hot bed"
+        elif cod in ("CAPA_EXCEDE_BOQUILLA", "CAPA_ALTA_BOQUILLA"):
+            tit_es = "Altura de capa alta vs. boquilla"
+            tit_en = "High layer height vs. nozzle"
+
+        z_item = None
+        capa_item = None
+        if cod == "TRASLADO_BAJO_POR_OBJETO" and geom.get("cruces"):
+            c0 = geom["cruces"][0]
+            z_item = c0.get("z0") if c0.get("z0") is not None else c0.get("z1")
+            capa_item = c0.get("capa")
+
+        items.append({
+            "codigo": cod,
+            "severidad": str(av.get("severidad") or "AMARILLO"),
+            "icono": str(ruta.get("icono") or "warn"),
+            "titulo_es": tit_es,
+            "titulo_en": tit_en,
+            "accion_es": str(ruta.get("corto_es") or av.get("detalle") or ""),
+            "accion_en": str(ruta.get("corto_en") or av.get("detalle") or ""),
+            "z_mm": z_item,
+            "capa": capa_item,
+            "origen": str(av.get("origen") or "G-CODE"),
+        })
+
+    # Honestidad multislot: añadir aviso discreto si un slot activo no declara límite de flujo
+    slot_sin_lim_agregado = False
+    if not es_solo_perfil and slots_sin_lim and len(items) < 2:
+        sl = slots_sin_lim[0]
+        obs_v = sl.get("flujo_max_observado_mm3s")
+        items.append({
+            "codigo": "SLOT_SIN_LIMITE_FLUJO",
+            "severidad": "AMARILLO",
+            "icono": "flow",
+            "titulo_es": f"Filamento {sl['slot']} sin límite de flujo",
+            "titulo_en": f"Filament {sl['slot']} flow cap not set",
+            "accion_es": f"Pico {obs_v:.1f} mm³/s · Revisa perfil" if obs_v is not None else "Revisa límite del filamento",
+            "accion_en": f"Peak {obs_v:.1f} mm³/s · Check profile" if obs_v is not None else "Check filament limit",
+            "z_mm": None,
+            "capa": None,
+            "origen": "G-CODE",
+        })
+        slot_sin_lim_agregado = True
+
+    # Si sólo falta CAMARA_NO_DEFINIDA (sin hallazgos reales ni secuencia desconocida),
+    # no subir el dock a AVISO ni disparar notificación (coherente con el OK verde de Nivel 2).
+    seq_no_decl = any(a.get("codigo") == "SECUENCIA_NO_DECLARADA" for a in faltantes)
+    if not es_solo_perfil and seq_no_decl and len(items) < 2:
+        items.append({
+            "codigo": "SECUENCIA_NO_DECLARADA",
+            "severidad": "AMARILLO",
+            "icono": "collision",
+            "titulo_es": "Secuencia no declarada",
+            "titulo_en": "Print sequence not set",
+            "accion_es": "Traslados no evaluables · revisa Preview",
+            "accion_en": "Travels not evaluable · check Preview",
+            "z_mm": None,
+            "capa": None,
+            "origen": "G-CODE",
+        })
+    cuello_solo_camara = (cuello.get("tipo") == "SOLO_PREVUELO" and not hallazgos_reales)
+    visibles = items[:2]
+    extra_cnt = max(0, len(items) - len(visibles))
+
+    hay_rojo = any(a.get("severidad") == "ROJO" for a in hallazgos_reales) or cuello.get("severidad") == "ROJO"
+    hay_amarillo = (
+        bool(hallazgos_reales)
+        or (cuello.get("severidad") == "AMARILLO" and not cuello_solo_camara)
+        or slot_sin_lim_agregado
+        or (not es_solo_perfil and seq_no_decl)
+    )
+    if es_solo_perfil and not hay_rojo:
+        estado = "PERFIL"
+    elif hay_rojo:
+        estado = "REVISAR"
+    elif hay_amarillo:
+        estado = "AVISO"
+    else:
+        estado = "LISTO"
+
+    # Dibujo protagonista automático para la tarjetita 296 px
+    cod_prim = visibles[0]["codigo"] if visibles else ""
+    if cod_prim == "TRASLADO_BAJO_POR_OBJETO":
+        dibujo = "choque"
+    elif cod_prim in ("VENTILADOR_ALTO_TECNICO", "VENTILADOR_APAGADO_PLA"):
+        dibujo = "ventilador"
+    elif cod_prim in ("SALTO_TERMICO_C1_C2", "CAMA_FRIA_MATERIAL_TECNICO", "PLA_CAMA_ALTA_MULTIMATERIAL"):
+        dibujo = "temperatura"
+    elif es_solo_perfil:
+        dibujo = "perfil"
+    elif estado == "LISTO":
+        dibujo = "listo"
+    else:
+        dibujo = "flujo"
+
+    flujo_info = resultado.get("flujo") or {}
+    gterm = resultado.get("grafica_termica") or {}
+    flujos_slots = gflow.get("flujo_max_por_slot_observado") or []
+    pico_val = gflow.get("pico_max_mm3s") or margen.get("gcode_max_mm3s")
+    lim_bruto = gflow.get("limite_perfil_mm3s") or flujo_info.get("perfil_actual_mm3s")
+    limite_comparable = True
+    if not es_solo_perfil and flujos_slots:
+        slots_con_lim = [
+            s for s in flujos_slots
+            if s.get("limite_perfil_mm3s") is not None and float(s.get("limite_perfil_mm3s") or 0.0) > 0
+            and s.get("flujo_max_observado_mm3s") is not None
+        ]
+        if slots_sin_lim:
+            max_sin_lim = max((float(s.get("flujo_max_observado_mm3s") or 0.0) for s in slots_sin_lim), default=0.0)
+            max_con_lim = max((float(s.get("flujo_max_observado_mm3s") or 0.0) for s in slots_con_lim), default=0.0)
+            if max_sin_lim >= max_con_lim and max_sin_lim > 0:
+                limite_comparable = False
+        if limite_comparable and slots_con_lim:
+            # Elegir el par (pico, límite) del MISMO slot con mayor exigencia relativa (nunca cruzar límites entre slots)
+            peor_slot_ratio = max(
+                slots_con_lim,
+                key=lambda s: float(s["flujo_max_observado_mm3s"]) / float(s["limite_perfil_mm3s"]),
+            )
+            pico_val = round(float(peor_slot_ratio["flujo_max_observado_mm3s"]), 2)
+            lim_bruto = round(float(peor_slot_ratio["limite_perfil_mm3s"]), 2)
+    lim_efectivo = lim_bruto if (es_solo_perfil or limite_comparable) else None
+    evaluado_traslados = bool(geom.get("secuencia") == "by object" and not geom.get("cobertura_parcial"))
+    # Unificar contador de pendientes con Nivel 2 (faltantes + slots sin límite + material de boquilla no declarado)
+    boq_no_decl = (
+        not ctx.get("boquilla_material")
+        or str(ctx.get("boquilla_material")).strip().lower() == "no declarada"
+    )
+    hay_bloq_laton = any(a.get("codigo") == "BOQUILLA_LATON_ABRASIVO" for a in hallazgos_reales)
+    extra_boq = 1 if (boq_no_decl and not hay_bloq_laton) else 0
+    pendientes_total = len(faltantes) + (len(slots_sin_lim) if not es_solo_perfil else 0) + extra_boq
+
+    return {
+        "version": VERSION_MOTOR,
+        "estado": estado,
+        "dibujo_tipo": dibujo,
+        "vista_inicial_sugerida": "trayectorias" if cod_prim == "TRASLADO_BAJO_POR_OBJETO" else "flujo",
+        "hallazgos": visibles,
+        "hallazgos_extra_count": extra_cnt,
+        "total_riesgos": len(hallazgos_reales),
+        "datos_pendientes_count": pendientes_total,
+        "metricas": {
+            "impresora": ctx.get("impresora"),
+            "boquilla_diametro_mm": ctx.get("boquilla_diametro_mm"),
+            "boquilla_material": ctx.get("boquilla_material"),
+            "altura_capa_mm": ctx.get("altura_capa_mm"),
+            "boquilla_temp_c": gterm.get("objetivo_c"),
+            "cama_temp_c": ctx.get("cama_temp_c"),
+            "fan_max_pct": ctx.get("fan_max_pct"),
+            "duracion_planeada_s": ctx.get("duracion_planeada_s"),
+            "colores_filamento": ctx.get("colores_filamento") or [],
+            "secuencia": geom.get("secuencia"),
+            "evaluado_traslados": evaluado_traslados,
+            "pipeline_activo": bool(ctx.get("pipeline_activo")),
+            "total_cruces": int(geom.get("total_cruces") or 0),
+            "pico_mm3s": pico_val,
+            "limite_mm3s": lim_efectivo,
+            "limite_comparable": bool(lim_efectivo is not None),
+            "margen_pct": margen.get("margen_pct") if lim_efectivo is not None else None,
+            "capas": ctx.get("total_capas"),
+            "z_max_mm": ctx.get("z_max_mm"),
+            "material": ctx.get("material"),
+            "holgura_mm": geom.get("peor_holgura_mm"),
+            "origen": "DECLARADO" if es_solo_perfil else "G-CODE",
+        },
+        "diff_anterior": None,
     }
 
 # ==========================================================================
@@ -5668,10 +6556,11 @@ TEMAS_VALIDOS = (
 
 
 def _json_seguro_en_script(datos: dict[str, Any]) -> str:
-    """Serializa JSON escapando `</` y separadores de línea para incrustar seguro en <script>."""
+    """Serializa JSON escapando `</`, `<!--` y separadores de línea para incrustar seguro en <script>."""
     crudo = json.dumps(datos, ensure_ascii=False)
     return (
         crudo.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
@@ -5719,12 +6608,17 @@ def generar_reporte_html(resultado: dict[str, Any], tema_inicial: str = "macos27
     titulo_archivo = str((resultado.get("contexto") or {}).get("archivo_gcode") or "Replix Check")
     titulo_safe = titulo_archivo.replace("<", "").replace(">", "")
 
-    return (
-        _PLANTILLA_HTML.replace("__TITULO__", titulo_safe)
-        .replace("__DATOS_JSON__", datos_json)
-        .replace("__DEMOS_JSON__", demos_json)
-        .replace("__ESTILO_INI__", estilo_ini)
-        .replace("__MODO_INI__", modo_ini)
+    mapa_sub = {
+        "__TITULO__": titulo_safe,
+        "__DATOS_JSON__": datos_json,
+        "__DEMOS_JSON__": demos_json,
+        "__ESTILO_INI__": estilo_ini,
+        "__MODO_INI__": modo_ini,
+    }
+    return re.sub(
+        r"__TITULO__|__DATOS_JSON__|__DEMOS_JSON__|__ESTILO_INI__|__MODO_INI__",
+        lambda m: mapa_sub[m.group(0)],
+        _PLANTILLA_HTML,
     )
 
 
@@ -6257,9 +7151,10 @@ h1.hero-title {
 .side-col {
   padding-left: var(--gutter);
   border-left: 1px solid var(--rule);
-  display: flex; flex-direction: column; justify-content: space-between;
-  gap: 10px; min-width: 0; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; justify-content: flex-start;
+  gap: 12px; min-width: 0; min-height: 0; overflow-y: auto;
 }
+#quick-chips { margin-top: auto; }
 .side-col:has(#sec-telemetry:not(.hidden)) {
   gap: 7px;
 }
@@ -6355,10 +7250,15 @@ h1.hero-title {
   .height-report-list { max-height: 175px; }
 }
 @media (max-height: 700px) {
-  .main-split { padding-block: 10px; }
+  .main-split { padding-block: 8px; }
   .clean-list { gap: 8px; margin-top: 8px; }
   .height-report-list { max-height: 112px; }
-  .plot-figure { padding-block: 26px 26px; min-height: 140px; }
+  .plot-figure { padding-block: 24px 24px; min-height: 130px; }
+  .plot-figure.is-traj { padding: 4px 4px 4px 0; min-height: 0; }
+  .plot-figure.is-staged { padding: 4px 12px 22px 44px; min-height: 0; }
+  .plot-figure.is-staged .stage-bar { margin-bottom: 20px; }
+  .traj-svg { max-height: 145px; }
+  .orca-action-card { padding: 7px 9px; gap: 4px; }
   .pl-layer, .pl-x { top: calc(100% + 9px); }
   .pl-bound::before { bottom: calc(100% + 6px); }
   .side-col { gap: 7px; }
@@ -6379,6 +7279,194 @@ h1.hero-title {
   .machine-cluster .sep { display: none; }
   h1.hero-title { font-size: 26px; }
   .empty-stage { flex-direction: column; text-align: center; }
+}
+
+/* ================= V0.4.0 (CALIDAD 1.0: VERSION, 2 PESTANAS, TRAYECTORIAS, RUTA ORCA) ================= */
+.ver-badge {
+  font-size: var(--axis);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 2px 7px;
+  margin-left: 4px;
+}
+.diff-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  background: var(--safe-tint);
+  border: 1px solid var(--safe);
+  color: var(--safe);
+  font-size: var(--axis);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.plot-figure.is-traj {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 6px 4px 4px 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.plot-figure.is-staged {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 6px 12px 26px 44px;
+  min-height: 0;
+}
+.plot-figure.is-staged .stage-bar {
+  margin-left: -44px;
+  margin-right: -12px;
+  margin-bottom: 24px;
+}
+.stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 5px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+.stage-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-tab {
+  position: relative;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: 600 var(--small)/1.2 var(--font);
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-tab:hover { color: var(--ink); background: var(--soft); }
+.stage-tab.active {
+  color: var(--ink);
+  background: var(--soft);
+  border-color: var(--outline);
+}
+.stage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hot);
+  display: inline-block;
+}
+.stage-dot.ok { background: var(--safe); }
+.stage-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scale-note-lbl {
+  font-size: var(--axis);
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.traj-wrap {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.traj-svg {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 205px;
+  display: block;
+}
+.traj-meta-bar {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  font-size: var(--axis);
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+.orca-action-card {
+  border: 1px solid var(--outline);
+  border-left: 3px solid var(--hot);
+  background: var(--soft);
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.orca-action-card.is-warn { border-left-color: var(--amber); }
+.orca-action-lead {
+  font-size: var(--small);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.orca-path-box {
+  font-size: var(--axis);
+  color: var(--brand-blue);
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.orca-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 5px 9px;
+  font-size: var(--axis);
+}
+.orca-setting-name { font-weight: 600; color: var(--ink); }
+.orca-setting-val { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; }
+.orca-val-old { color: var(--quiet); text-decoration: line-through; font-weight: 400; }
+.orca-val-new { color: var(--safe); }
+.orca-action-note {
+  font-size: var(--axis);
+  color: var(--muted);
+  line-height: 1.35;
+}
+.formula-details {
+  margin-top: 2px;
+  font-size: var(--axis);
+  color: var(--muted);
+}
+.formula-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--brand-blue);
+}
+.formula-eq {
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  font-size: var(--axis);
+  color: var(--body);
 }
 
 /* ================= MINI FICHA PDF (1 HOJA CARTA · ESTILO pdf_estilo.py) ================= */
@@ -6450,6 +7538,7 @@ h1.hero-title {
             </svg>
           </span>
           <span>Replix <span class="brand-accent">Check</span></span>
+          <span id="brand-version" class="ver-badge mono">v0.4.0</span>
         </div>
         <i class="sep"></i>
         <span class="flex file-chip" id="file-chip">
@@ -6496,6 +7585,7 @@ h1.hero-title {
         </span>
       </div>
       <div class="flex duration-cluster">
+        <span id="hw-diff-chip" class="diff-chip hidden"></span>
         <span id="hw-layers-wrap" class="flex summary-item">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
           <span id="hw-layers"></span>
@@ -6530,6 +7620,19 @@ h1.hero-title {
         </div>
 
         <figure id="plot-figure" class="plot-figure" aria-label="Curva de flujo o proceso">
+          <div id="stage-bar" class="stage-bar hidden">
+            <div class="stage-tabs" role="tablist">
+              <button id="st-traj" type="button" class="stage-tab" role="tab" onclick="setStageTab('traj')"></button>
+              <button id="st-flow" type="button" class="stage-tab" role="tab" onclick="setStageTab('flow')"></button>
+            </div>
+            <div class="stage-right">
+              <span id="scale-note" class="scale-note-lbl hidden"></span>
+              <div id="stage-sub-pills" class="mode-switch hidden">
+                <button id="sub-a" type="button" class="mode-pill" onclick="setStageSub('a')"></button>
+                <button id="sub-b" type="button" class="mode-pill" onclick="setStageSub('b')"></button>
+              </div>
+            </div>
+          </div>
           <div id="plot-box" class="plot-box"></div>
         </figure>
 
@@ -6538,7 +7641,7 @@ h1.hero-title {
           <div id="vernier-strip" class="vernier-strip hidden">
             <label for="vernier-sl" id="lbl-vernier" class="vernier-lbl"></label>
             <input id="vernier-sl" type="range" class="vernier-sl" min="0" max="16.5" step="0.1" oninput="onHeightInput(this.value)" />
-            <input id="height-num" type="number" class="margin-in height-in mono" min="0" max="16.5" step="0.1" placeholder="mm" aria-label="Z mm" oninput="onHeightInput(this.value)" />
+            <input id="height-num" type="number" class="margin-in height-in mono" min="0" max="16.5" step="0.1" placeholder="0.0" aria-label="Z mm" oninput="onHeightInput(this.value)" />
             <span class="height-unit mono">mm</span>
             <span id="height-origin" class="origin-tag is-measured"></span>
             <button id="height-clear" type="button" class="clear-btn hidden" onclick="clearHeight()" aria-label="Limpiar altura">×</button>
@@ -6567,6 +7670,13 @@ h1.hero-title {
       </section>
 
       <aside class="side-col" aria-label="Revisión física">
+        <section id="sec-orca-action" class="side-section hidden">
+          <h2 class="flex side-h2"><span id="lbl-orca-action"></span> <span id="orig-orca-action" class="origin-tag">G-CODE</span></h2>
+          <div id="box-orca-action"></div>
+        </section>
+
+        <hr id="hr-orca-action" class="side-hr hidden" />
+
         <section id="sec-height-report" class="side-section hidden">
           <h2 class="flex side-h2"><span id="lbl-height-report"></span> <span id="badge-height-report" class="count-pill"></span></h2>
           <div id="height-obj-picker" class="obj-picker hidden"></div>
@@ -6583,15 +7693,15 @@ h1.hero-title {
 
         <hr id="hr-telemetry" class="side-hr hidden" />
 
-        <section class="side-section">
+        <section id="sec-findings" class="side-section">
           <h2 class="flex side-h2"><span id="lbl-findings"></span> <span id="cnt-findings" class="count-pill">0</span></h2>
           <ul id="list-findings" class="clean-list"></ul>
           <button id="btn-more-findings" type="button" class="ui-btn more-findings-btn hidden" onclick="toggleMoreFindings()"></button>
         </section>
 
-        <hr class="side-hr" />
+        <hr id="hr-findings" class="side-hr" />
 
-        <section class="side-section">
+        <section id="sec-missing" class="side-section">
           <h2 class="flex side-h2"><span id="lbl-missing"></span> <span id="cnt-missing" class="count-pill">0</span></h2>
           <ul id="list-missing" class="clean-list unknown"></ul>
         </section>
@@ -6630,6 +7740,12 @@ h1.hero-title {
         <button id="btn-csv-orca" type="button" class="opt-item" onclick="abrirSelectorCsv(); cerrarMenus();">
           <span id="lbl-opt-csv"></span>
           <span id="lbl-opt-csv-sub" class="opt-sub"></span>
+        </button>
+      </li>
+      <li id="opt-li-dock" class="hidden">
+        <button id="btn-dock-orca" type="button" class="opt-item" onclick="orcaAbrirDock(); cerrarMenus();">
+          <span id="lbl-opt-dock"></span>
+          <span class="opt-sub">296 px</span>
         </button>
       </li>
       <li>
@@ -6859,8 +7975,21 @@ const I18N = {
     statusLayer2: "G-code vs. Telemetría CSV",
     heroFlowHigh: "Flujo por encima del límite declarado",
     heroFlowNear: "Flujo en el techo del perfil",
-    heroOkTitle: "Pre-vuelo sin conflictos",
-    heroProfileOk: "Perfil activo sin conflictos",
+    heroOkTitle: "Sin conflictos en lo revisado",
+    heroProfileOk: "Listo para revisar tu laminado",
+    stageTraj: "Trayectorias",
+    stageFlow: "Flujo y tiempo",
+    projXZ: "Alzado X-Z",
+    projXY: "Capa 1 X-Y",
+    scaleMag: "Escala vertical ampliada",
+    subFlow: "Flujo (mm³/s)",
+    subDt: "Tiempo extrusión (s)",
+    orcaActionH: "Qué revisar en OrcaSlicer",
+    optDock: "Abrir panel rápido",
+    originSelected: "SELECCIONADA",
+    slotNoLimTitle: "Límite de flujo del filamento",
+    slotNoLimSub: "Sin declarar",
+    formulaBtn: "Ver fórmula",
     findingFlowTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, dentro de tu límite de <strong>{lim} mm³/s</strong>.",
     findingFlowOverTpl: "Pico de <strong>{pico} mm³/s</strong> en {capas}, por encima del límite declarado de <strong>{lim} mm³/s</strong>.",
     findingFlowCappedTpl: "Pico de <strong>{pico} mm³/s</strong> (Orca topa velocidad cerca del límite de <strong>{lim} mm³/s</strong> en {n} capas).",
@@ -6959,11 +8088,11 @@ const I18N = {
     noCsv: "Sin CSV",
     readingProf: "Leyendo perfil vivo...",
     ready: "Listo",
-    pipeTipHtml: "Automático sin popups (1 sola vez): activa <code>Process (Avanzado) → Others → Slicing pipeline → Replix Check</code> y cada <b>Slice plate</b> aparecerá solo aquí.",
+    pipeTipHtml: "Automático sin popups (1 sola vez): activa <code>Process (Avanzado) → Others → Slicing pipeline → Replix Check</code>; se actualiza al <b>exportar o enviar</b> el G-code (o usa <b>Abrir G-code</b>).",
     guideTitle: "Cómo usar Replix Check (3 pasos)",
     guideSub: "Sólo lectura · 0 permisos extra · nunca modifica tu G-code ni tu impresora",
     guideSteps: [
-      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo al laminar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (o usa Abrir G-code).", app: "Revisa traslados bajos por objeto, compatibilidad de boquilla, cama en multi-material, ventilador constante y PA." },
+      { n: "1", tag: "1 vez · 0 popups", title: "Pre-vuelo al exportar o enviar", you: "Activa Process (Avanzado) → Others → Slicing pipeline → Replix Check (al exportar/enviar) o usa Abrir G-code.", app: "Revisa traslados bajos por objeto, compatibilidad de boquilla, cama en multi-material, ventilador constante y PA." },
       { n: "2", tag: "Calibración", title: "Prueba de Flujo Máximo", you: "Lamina Calibration → Max Flowrate y desliza el Vernier a la altura donde inició el defecto.", app: "Calcula el último escalón sano y sugiere un margen editable (70 % o 86 %) listo para copiar a OrcaSlicer." },
       { n: "3", tag: "Opcional · CSV / PDF", title: "G-code vs. Telemetría CSV", you: "Desde Opciones adjunta un CSV de tu impresora (incluye script para Moonraker/Klipper) o imprime hoja PDF.", app: "Compara temperatura real y duración contra el plan para distinguir caídas de calentador vs. zona de fusión." }
     ],
@@ -7037,8 +8166,21 @@ const I18N = {
     statusLayer2: "G-code vs. Printer CSV",
     heroFlowHigh: "Flow exceeds declared profile cap",
     heroFlowNear: "Flow riding profile cap",
-    heroOkTitle: "Pre-flight passed with no conflicts",
-    heroProfileOk: "Active profile looks clean",
+    heroOkTitle: "No conflicts in checked items",
+    heroProfileOk: "Ready to check your slice",
+    stageTraj: "Toolpaths",
+    stageFlow: "Flow & time",
+    projXZ: "Elevation X-Z",
+    projXY: "Layer 1 X-Y",
+    scaleMag: "Vertical scale magnified",
+    subFlow: "Flow (mm³/s)",
+    subDt: "Extrusion time (s)",
+    orcaActionH: "What to check in OrcaSlicer",
+    optDock: "Open quick panel",
+    originSelected: "SELECTED",
+    slotNoLimTitle: "Filament flow limit",
+    slotNoLimSub: "Not set",
+    formulaBtn: "Show formula",
     findingFlowTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, within your <strong>{lim} mm³/s</strong> profile cap.",
     findingFlowOverTpl: "Peak of <strong>{pico} mm³/s</strong> on {capas}, above the declared <strong>{lim} mm³/s</strong> cap.",
     findingFlowCappedTpl: "Peak of <strong>{pico} mm³/s</strong> (Orca caps speed near <strong>{lim} mm³/s</strong> on {n} layers).",
@@ -7137,11 +8279,11 @@ const I18N = {
     noCsv: "No CSV",
     readingProf: "Reading live profile...",
     ready: "Ready",
-    pipeTipHtml: "Auto-run with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code> and every <b>Slice plate</b> updates here automatically.",
+    pipeTipHtml: "Auto-run with zero popups (one-time setup): enable <code>Process (Advanced) → Others → Slicing pipeline → Replix Check</code>; updates automatically on <b>G-code export/send</b> (or click <b>Open G-code</b>).",
     guideTitle: "How to use Replix Check (3 steps)",
     guideSub: "Read-only · 0 extra permissions · never modifies your G-code or printer",
     guideSteps: [
-      { n: "1", tag: "One-time · 0 popups", title: "Pre-flight on Slice", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (or click Open G-code).", app: "Checks sequential by-object low-clearance travels, nozzle wear, multi-material bed conflicts, steady fan, and PA." },
+      { n: "1", tag: "One-time · 0 popups", title: "Pre-flight on export / print", you: "Enable Process (Advanced) → Others → Slicing pipeline → Replix Check (runs on export/send) or click Open G-code.", app: "Checks sequential by-object low-clearance travels, nozzle wear, multi-material bed conflicts, steady fan, and PA." },
       { n: "2", tag: "Calibration", title: "Max Flowrate Caliper", you: "Slice Calibration → Max Flowrate and drag the Caliper slider to the height where defects start.", app: "Finds the last clean step and lets you pick an adjustable margin (default 70% or 86%) to copy into OrcaSlicer." },
       { n: "3", tag: "Optional · CSV / PDF", title: "G-code vs. Printer CSV", you: "Open Options to attach a printer telemetry CSV (includes a Moonraker/Klipper logger script) or print a 1-page PDF.", app: "Compares actual nozzle temps and runtime against the G-code plan to spot heater sag or early stops." }
     ],
@@ -7199,6 +8341,9 @@ const state = {
   goal: "speed",
   marginPct: 86,
   chartMode: "auto",
+  stageTab: "auto",
+  trajProj: "xz",
+  flowSub: "flow",
   optionsOpen: false,
   limitsOpen: false,
   guideOpen: false,
@@ -7649,7 +8794,24 @@ function avisosEfectivos(m, mg) {
       categoria: "HALLAZGO",
       titulo: `Pico máximo (${Number(mg.gcodeMax).toFixed(1)} mm³/s) rebasa ${refTxt}`,
       detalle: p98Det + detFin,
-      origen: "DERIVADO"
+      origen: "DERIVADO",
+      accion_orca: {
+        lead_es: "Reduce la velocidad para respetar tu tope medido.",
+        lead_en: "Lower speed to stay within your measured cap.",
+        ruta_es: "Filamento › Velocidad volumétrica máxima",
+        ruta_en: "Filament › Max volumetric speed",
+        ajuste_es: "Velocidad volumétrica máx.",
+        ajuste_en: "Max volumetric speed",
+        de_es: "Sobre tu prueba",
+        a_es: "≤ tu objetivo",
+        de_en: "Above test",
+        a_en: "≤ target cap",
+        nota_es: "El pico del G-code supera tu techo medido con vernier.",
+        nota_en: "G-code peak flow exceeds your measured caliper ceiling.",
+        corto_es: "Reduce flujo a tu techo medido",
+        corto_en: "Lower flow to measured cap",
+        icono: "flow"
+      }
     });
   }
   return base;
@@ -7810,8 +8972,10 @@ function claseOrigen(o) {
 function margenActual(m) {
   const mo = DATOS.margen_operativo || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
-  const declarado = mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null);
-  const origenDeclarado = mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE");
+  const tarjM = (DATOS.resumen_tarjetita && DATOS.resumen_tarjetita.metricas) ? DATOS.resumen_tarjetita.metricas : {};
+  const limNoComp = tarjM.limite_comparable === false;
+  const declarado = limNoComp ? null : (mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null));
+  const origenDeclarado = limNoComp ? "G-CODE" : (mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE"));
   const gcodeP98 = mo.gcode_p98_mm3s != null ? Number(mo.gcode_p98_mm3s) : (mo.gcode_pico_mm3s != null ? Number(mo.gcode_pico_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null));
   const gcodeMax = mo.gcode_max_mm3s != null ? Number(mo.gcode_max_mm3s) : (gFlow.pico_max_mm3s != null ? Number(gFlow.pico_max_mm3s) : gcodeP98);
   const gcodePico = gcodeP98 != null ? gcodeP98 : gcodeMax;
@@ -7845,7 +9009,7 @@ function margenActual(m) {
       pctCerca = +(pctRaw > 0 && pctRaw < 1 ? pctRaw.toFixed(2) : pctRaw.toFixed(1));
       origenPct = "SEGMENTOS_HISTOGRAMA";
     }
-  } else if (mo.gcode_pct_tiempo_cerca_techo != null) {
+  } else if (!limNoComp && mo.gcode_pct_tiempo_cerca_techo != null) {
     pctCerca = Number(mo.gcode_pct_tiempo_cerca_techo);
   } else if (refPct && (DATOS.capas_inspeccion || []).length) {
     let dtTot = 0, dtHigh = 0;
@@ -7862,7 +9026,7 @@ function margenActual(m) {
     }
   }
   return {
-    declarado, origenDeclarado, gcodePico, gcodeP98, gcodeMax, pctCerca, origenPct,
+    declarado, origenDeclarado, limNoComp, gcodePico, gcodeP98, gcodeMax, pctCerca, origenPct,
     medido, origenMedido, objetivoPct, techoOp, margenPct,
     maxExcedeTechoOp, maxExcedeMedido,
     origenMargen: medido != null ? "DERIVADO" : "NO_EVALUABLE"
@@ -8235,6 +9399,9 @@ function aplicarNuevosDatos(nuevo, fuente, ver) {
   state.datosUsuario = null;
   if (!mismoGcode) {
     state.medidoOverride = null;
+    state.stageTab = "auto";
+    state.trajProj = "xz";
+    state.flowSub = "flow";
     state.alturaMm = (DATOS.flujo || {}).altura_vernier_mm ?? ((DATOS.inspeccion_altura || {}).disponible ? DATOS.inspeccion_altura.altura_mm : null);
     state.objIdxSel = (DATOS.inspeccion_altura && DATOS.inspeccion_altura.disponible && DATOS.inspeccion_altura.obj_idx != null)
       ? Number(DATOS.inspeccion_altura.obj_idx)
@@ -8254,6 +9421,40 @@ function orcaLeerPerfil() {
   if (!TIENE_PUENTE_ORCA) return;
   setStatusTxt(t("readingProf"));
   window.orca.postMessage({ cmd: "leer_perfil" });
+}
+
+function orcaAbrirDock() {
+  if (!TIENE_PUENTE_ORCA) return;
+  window.orca.postMessage({ cmd: "abrir_dock" });
+}
+
+function setStageTab(tab) {
+  state.stageTab = tab === "traj" ? "traj" : "flow";
+  if (state.stageTab === "traj" && state.chartMode === "thermal") {
+    state.chartMode = "flow";
+  }
+  render();
+}
+
+function setStageSub(which) {
+  const geom = DATOS.geometria_trayectorias || {};
+  const tabEff = resolverStageTab();
+  if (tabEff === "traj") {
+    state.trajProj = which === "b" ? "xy" : "xz";
+  } else {
+    state.flowSub = which === "b" ? "dt" : "flow";
+  }
+  render();
+}
+
+function resolverStageTab() {
+  const geom = DATOS.geometria_trayectorias || {};
+  const tieneGeom = !!(geom && geom.disponible && ((geom.objetos && geom.objetos.length) || (geom.perfil_xz && geom.perfil_xz.length)));
+  if (!tieneGeom) return "flow";
+  if (state.stageTab === "traj" || state.stageTab === "flow") return state.stageTab;
+  const tarj = DATOS.resumen_tarjetita || {};
+  if (tarj.vista_inicial_sugerida === "trayectorias" || (geom.cruces && geom.cruces.length > 0)) return "traj";
+  return "flow";
 }
 
 function orcaSubirArchivo(inputEl, cmd) {
@@ -8282,7 +9483,7 @@ function orcaSubirArchivo(inputEl, cmd) {
 
 function iniciarPuenteOrca() {
   if (!TIENE_PUENTE_ORCA) return;
-  ["orca-actions", "opt-li-prof", "opt-li-csv"].forEach(id => {
+  ["orca-actions", "opt-li-prof", "opt-li-csv", "opt-li-dock"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.classList.remove("hidden");
   });
@@ -8291,6 +9492,10 @@ function iniciarPuenteOrca() {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "datos" && msg.datos) {
         aplicarNuevosDatos(msg.datos, msg.fuente || t("ready"), msg.version);
+        if (msg.foco === "altura") {
+          const elH = document.getElementById("height-num");
+          if (elH) try { elH.focus(); elH.select(); } catch (e) {}
+        }
       } else if (msg.type === "estado") {
         setStatusTxt(msg.texto || t("ready"));
       }
@@ -8374,13 +9579,13 @@ function construirAporteAnonimo() {
   const avisos = avisosEfectivos(m, mg).map(a => a.codigo);
   return {
     schema: "replix-check-community-v1",
-    version: DATOS.version || "0.3.0",
-    slicer: (ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer",
+    version: DATOS.version || "0.4.0",
+    slicer: sanitizarTextoComunidad((ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer") || "OrcaSlicer",
     calibration_type: pr.reconocida ? (pr.tipo || null) : null,
     calibration_unit: m.unidad || null,
     printer_model: sanitizarTextoComunidad(ctx.impresora),
     nozzle_mm: ctx.boquilla_diametro_mm ?? null,
-    nozzle_material: ctx.boquilla_material || null,
+    nozzle_material: sanitizarTextoComunidad(ctx.boquilla_material),
     polymer_family: ctx.familia_material || null,
     layer_height_mm: ctx.altura_capa_mm ?? null,
     nozzle_temp_c: aj.nozzle_temperature ?? null,
@@ -8774,6 +9979,229 @@ function renderPlotSteps(pr, m) {
   `;
 }
 
+function renderPlotTrajectories(geom, insp) {
+  if (!geom || !geom.disponible) return "";
+  const objs = geom.objetos || [];
+  const cruces = geom.cruces || [];
+  const perfil = geom.perfil_xz || [];
+  const h1 = geom.huella_capa1 || null;
+  const W = 760, H = 225;
+  const isXY = state.trajProj === "xy";
+
+  let metaParts = [];
+  if (geom.altura_max_mm != null) metaParts.push(`${state.lang === "en" ? "Max height" : "Altura máx."}: ${Number(geom.altura_max_mm).toFixed(1)} mm`);
+  if (h1 && (Number(h1.ancho_x_mm || 0) >= 0.5 || Number(h1.ancho_y_mm || 0) >= 0.5)) {
+    const ax = Number(h1.ancho_x_mm || 0), ay = Number(h1.ancho_y_mm || 0);
+    const esPlacaMulti = objs.length > 1;
+    const lblBase = esPlacaMulti
+      ? (state.lang === "en" ? "Plate span" : "Área en placa")
+      : (state.lang === "en" ? "Base footprint" : "Huella base");
+    if (ax >= 0.5 && ay >= 0.5) {
+      metaParts.push(`${lblBase}: ${ax.toFixed(1)}×${ay.toFixed(1)} mm`);
+    } else {
+      metaParts.push(`${state.lang === "en" ? "Base span" : "Ancho base"}: ${Math.max(ax, ay).toFixed(1)} mm`);
+    }
+  }
+  if (geom.relacion_altura_base != null) {
+    metaParts.push(`${state.lang === "en" ? "H/base ratio" : "Relación H/base"}: ${Number(geom.relacion_altura_base).toFixed(2)}×`);
+  }
+  metaParts.push(geom.tiene_brim
+    ? `Brim: ${geom.brim_type || "ON"}`
+    : (state.lang === "en" ? "No brim declared" : "Sin brim declarado"));
+  if (geom.cobertura_parcial) {
+    metaParts.push(state.lang === "en" ? "Partial coverage (250k cap)" : "Cobertura parcial (tope 250k)");
+  }
+  const metaHtml = `<div class="traj-meta-bar mono">${metaParts.map(p => `<span>${escHtml(p)}</span>`).join("")}</div>`;
+
+  if (isXY) {
+    const xs = [], ys = [];
+    objs.forEach(o => { xs.push(Number(o.x_min), Number(o.x_max)); ys.push(Number(o.y_min), Number(o.y_max)); });
+    cruces.forEach(c => {
+      if (c.x0 != null) xs.push(Number(c.x0));
+      if (c.x1 != null) xs.push(Number(c.x1));
+      if (c.y0 != null) ys.push(Number(c.y0));
+      if (c.y1 != null) ys.push(Number(c.y1));
+    });
+    if (h1) { xs.push(Number(h1.x_min), Number(h1.x_max)); ys.push(Number(h1.y_min), Number(h1.y_max)); }
+    if (!xs.length) return "";
+    const minX = Math.min(...xs) - 10, maxX = Math.max(...xs) + 10;
+    const minY = Math.min(...ys) - 10, maxY = Math.max(...ys) + 10;
+    const spanX = Math.max(20, maxX - minX);
+    const spanY = Math.max(20, maxY - minY);
+    const padL = 46, padR = 24, padT = 20, padB = 28;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    const sx = x => padL + ((x - minX) / spanX) * pw;
+    const sy = y => padT + ph - ((y - minY) / spanY) * ph;
+
+    let body = `<rect x="${padL}" y="${padT}" width="${pw}" height="${ph}" rx="5" fill="var(--panel)" stroke="var(--rule)"/>`;
+    objs.forEach((o, i) => {
+      const x1 = sx(Number(o.x_min)), x2 = sx(Number(o.x_max));
+      const y1 = sy(Number(o.y_max)), y2 = sy(Number(o.y_min));
+      const rw = Math.max(12, x2 - x1), rh = Math.max(26, y2 - y1);
+      const cy = (y1 + y2) / 2;
+      const ry = rh > (y2 - y1) ? (cy - rh / 2) : y1;
+      const stroke = i === 0 ? "var(--muted)" : "var(--flow)";
+      const fill = i === 0 ? "var(--soft)" : "var(--flow)";
+      body += `<rect x="${x1.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="${i === 0 ? 0.85 : 0.16}" stroke="${stroke}" stroke-width="1.5"/>`;
+      body += `<text x="${(x1 + rw / 2).toFixed(1)}" y="${(ry + rh / 2 + 4).toFixed(1)}" text-anchor="middle" fill="var(--ink)" font-size="11.5" font-weight="600">${escHtml(t("hrObjLbl"))} ${o.idx || (i + 1)}</text>`;
+    });
+    if (h1 && h1.tramos && h1.tramos.length) {
+      const trD = h1.tramos.map(s => `M${sx(s[0]).toFixed(1)} ${sy(s[1]).toFixed(1)}L${sx(s[2]).toFixed(1)} ${sy(s[3]).toFixed(1)}`).join(" ");
+      body += `<path d="${trD}" fill="none" stroke="var(--flow)" stroke-width="1.2" stroke-opacity="0.55"/>`;
+    }
+    cruces.slice(0, 4).forEach(c => {
+      if (c.x0 == null || c.x1 == null || c.y0 == null || c.y1 == null) return;
+      body += `<line x1="${sx(c.x0).toFixed(1)}" y1="${sy(c.y0).toFixed(1)}" x2="${sx(c.x1).toFixed(1)}" y2="${sy(c.y1).toFixed(1)}" stroke="var(--hot)" stroke-width="2.4" stroke-dasharray="5 3"/>`;
+      body += `<circle cx="${sx(c.x1).toFixed(1)}" cy="${sy(c.y1).toFixed(1)}" r="4" fill="var(--hot)"/>`;
+    });
+    body += `<text x="${padL + 8}" y="${padT + 15}" fill="var(--quiet)" font-size="11">${escHtml(state.lang === "en" ? "Top view X-Y · Layer 1 & crossings (mm)" : "Planta X-Y · Capa 1 y cruces (mm)")}</text>`;
+    return `<div class="traj-wrap"><svg class="traj-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${body}</svg>${metaHtml}</div>`;
+  }
+
+  // Alzado X-Z (proyección real de objetos / silueta + cruces verificados del detector 3D)
+  const xs = [], zs = [0];
+  objs.forEach(o => { xs.push(Number(o.x_min), Number(o.x_max)); zs.push(Number(o.z_max || 0)); });
+  perfil.forEach(b => { xs.push(Number(b[1]), Number(b[2])); zs.push(Number(b[0])); });
+  cruces.forEach(c => {
+    if (c.x0 != null) xs.push(Number(c.x0));
+    if (c.x1 != null) xs.push(Number(c.x1));
+    if (c.z0 != null) zs.push(Number(c.z0));
+    if (c.z1 != null) zs.push(Number(c.z1));
+    if (c.z_pieza_sobre != null) zs.push(Number(c.z_pieza_sobre));
+  });
+  if (!xs.length) return "";
+  const minX = Math.min(...xs) - 14, maxX = Math.max(...xs) + 14;
+  const maxZ = Math.max(...zs, 2) * 1.18;
+  const spanX = Math.max(20, maxX - minX);
+  const padL = 50, padR = 22, padT = 24, padB = 30;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const sx = x => padL + ((x - minX) / spanX) * pw;
+  const sz = z => padT + ph - (Math.max(0, z) / maxZ) * ph;
+
+  let svg = `<defs><pattern id="traj-hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="7" stroke="var(--hot)" stroke-width="2" stroke-opacity="0.55"/></pattern></defs>`;
+  const zStep = maxZ <= 12 ? 3 : (maxZ <= 25 ? 5 : Math.ceil(maxZ / 4 / 5) * 5);
+  for (let zv = 0; zv <= maxZ; zv += zStep) {
+    const yy = sz(zv);
+    svg += `<line x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}" stroke="var(--rule)" stroke-width="1"/>`;
+    svg += `<text x="${padL - 7}" y="${(yy + 4).toFixed(1)}" text-anchor="end" fill="var(--quiet)" font-size="11">${Math.round(zv)} mm</text>`;
+  }
+  svg += `<line x1="${padL}" y1="${sz(0).toFixed(1)}" x2="${W - padR}" y2="${sz(0).toFixed(1)}" stroke="var(--outline)" stroke-width="1.5"/>`;
+
+  if (objs.length >= 2) {
+    objs.forEach((o, i) => {
+      const x1 = sx(Number(o.x_min)), x2 = sx(Number(o.x_max));
+      const yTop = sz(Number(o.z_max || 0)), yBot = sz(0);
+      const rw = Math.max(10, x2 - x1), rh = Math.max(4, yBot - yTop);
+      const isFirst = i === 0;
+      svg += `<rect x="${x1.toFixed(1)}" y="${yTop.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="2" fill="${isFirst ? "var(--soft)" : "var(--flow)"}" fill-opacity="${isFirst ? 0.9 : 0.16}" stroke="${isFirst ? "var(--muted)" : "var(--flow)"}" stroke-width="1.5"/>`;
+      svg += `<text x="${(x1 + rw / 2).toFixed(1)}" y="${(yTop + rh / 2 + 2).toFixed(1)}" text-anchor="middle" fill="var(--ink)" font-size="12" font-weight="700">${escHtml(t("hrObjLbl"))} ${o.idx || (i + 1)}</text>`;
+      svg += `<text x="${(x1 + rw / 2).toFixed(1)}" y="${(yTop + rh / 2 + 16).toFixed(1)}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${Number(o.z_max || 0).toFixed(1)} mm</text>`;
+    });
+  } else if (perfil.length) {
+    perfil.forEach(b => {
+      const x1 = sx(Number(b[1])), x2 = sx(Number(b[2])), y = sz(Number(b[0]));
+      svg += `<line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${Math.max(x1 + 3, x2).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--flow)" stroke-width="3" stroke-opacity="0.72"/>`;
+    });
+  } else if (objs.length === 1) {
+    const o = objs[0];
+    const x1 = sx(Number(o.x_min)), x2 = sx(Number(o.x_max)), yTop = sz(Number(o.z_max || 0)), yBot = sz(0);
+    svg += `<rect x="${x1.toFixed(1)}" y="${yTop.toFixed(1)}" width="${Math.max(12, x2 - x1).toFixed(1)}" height="${Math.max(4, yBot - yTop).toFixed(1)}" rx="2" fill="var(--flow)" fill-opacity="0.16" stroke="var(--flow)" stroke-width="1.5"/>`;
+  }
+
+  // Cruces reales verificados por el detector 3D (respeta traslados inclinados y bajadas verticales)
+  if (cruces.length) {
+    const c0 = cruces[0];
+    const z0Tr = c0.z0 != null ? Number(c0.z0) : Number(c0.z1 || 0);
+    const z1Tr = c0.z1 != null ? Number(c0.z1) : z0Tr;
+    const zMinTr = Math.min(z0Tr, z1Tr);
+    const zTopObj = c0.z_pieza_sobre != null ? Number(c0.z_pieza_sobre) : (objs[0] ? Number(objs[0].z_max || 0) : zMinTr);
+    const y0Tr = sz(z0Tr);
+    const y1Tr = sz(z1Tr);
+    const yMinTr = sz(zMinTr);
+    if (objs.length && c0.x1 != null) {
+      const hitObj = objs.find(o => o.id === c0.pieza_sobre) || objs[0];
+      const xMinSeg = Math.min(Number(c0.x0 ?? c0.x1), Number(c0.x1));
+      const xMaxSeg = Math.max(Number(c0.x0 ?? c0.x1), Number(c0.x1));
+      const hx1 = sx(Math.max(Number(hitObj.x_min), xMinSeg));
+      const hx2 = sx(Math.min(Number(hitObj.x_max), xMaxSeg));
+      const hwHatch = Math.max(6, hx2 - hx1);
+      if (zTopObj > zMinTr) {
+        svg += `<rect x="${hx1.toFixed(1)}" y="${sz(zTopObj).toFixed(1)}" width="${hwHatch.toFixed(1)}" height="${Math.max(3, yMinTr - sz(zTopObj)).toFixed(1)}" fill="url(#traj-hatch)" stroke="var(--hot)" stroke-width="1.3"/>`;
+      }
+    }
+    if (c0.x0 != null && c0.x1 != null) {
+      svg += `<line x1="${sx(Number(c0.x0)).toFixed(1)}" y1="${y0Tr.toFixed(1)}" x2="${sx(Number(c0.x1)).toFixed(1)}" y2="${y1Tr.toFixed(1)}" stroke="var(--hot)" stroke-width="2.4" stroke-dasharray="6 4"/>`;
+      svg += `<circle cx="${sx(Number(c0.x1)).toFixed(1)}" cy="${y1Tr.toFixed(1)}" r="4.5" fill="var(--hot)"/>`;
+    }
+    const lblX = Math.min(W - padR - 196, Math.max(padL + 6, c0.x1 != null ? sx(Number(c0.x1)) - 20 : padL + 40));
+    const lblY = Math.max(4, sz(zTopObj) - 24);
+    const hVal = c0.holgura_mm != null ? `${Number(c0.holgura_mm).toFixed(2)} mm` : "";
+    const zEf = (c0.z_pieza_sobre != null && c0.holgura_mm != null) ? (Number(c0.z_pieza_sobre) + Number(c0.holgura_mm)) : zMinTr;
+    const zLbl = Math.abs(z0Tr - z1Tr) >= 0.05 ? `Z ${zEf.toFixed(1)} mm (${z0Tr.toFixed(1)}→${z1Tr.toFixed(1)})` : `Z ${zEf.toFixed(1)} mm`;
+    const badgeTxt = `${zLbl} · ${hVal} (L${c0.linea || ""})`;
+    const badgeW = Math.max(176, Math.min(340, Math.round(badgeTxt.length * 6.9 + 20)));
+    const lblXAdj = Math.min(W - padR - badgeW, Math.max(padL + 6, c0.x1 != null ? sx(Number(c0.x1)) - 20 : padL + 40));
+    svg += `<g transform="translate(${lblXAdj.toFixed(1)}, ${lblY.toFixed(1)})"><rect x="0" y="0" width="${badgeW}" height="20" rx="4" fill="var(--hot-tint)" stroke="var(--hot)"/><text x="${(badgeW / 2).toFixed(1)}" y="13.5" text-anchor="middle" fill="var(--hot)" font-size="11" font-weight="700">${escHtml(badgeTxt)}</text></g>`;
+  }
+
+  // Línea láser horizontal sincronizada con Altura Z
+  if (state.alturaMm != null && isFinite(state.alturaMm) && state.alturaMm >= 0) {
+    const ySel = sz(Number(state.alturaMm));
+    svg += `<line x1="${padL}" y1="${ySel.toFixed(1)}" x2="${W - padR}" y2="${ySel.toFixed(1)}" stroke="var(--brand-blue)" stroke-width="1.3" stroke-dasharray="4 4"/>`;
+    const zTag = `Z = ${Number(state.alturaMm).toFixed(1)} mm${insp && insp.capa_objetivo ? ` · C${insp.capa_objetivo}` : ""}`;
+    svg += `<g transform="translate(${W - padR - 144}, ${Math.max(4, ySel - 22).toFixed(1)})"><rect x="0" y="0" width="142" height="19" rx="4" fill="var(--panel)" stroke="var(--brand-blue)"/><text x="71" y="13" text-anchor="middle" fill="var(--brand-blue)" font-size="11" font-weight="600">${escHtml(zTag)}</text></g>`;
+  }
+
+  svg += `<text x="${padL}" y="14" fill="var(--quiet)" font-size="11">${escHtml(state.lang === "en" ? "Elevation X-Z (mm)" : "Alzado X-Z (mm)")}</text>`;
+  return `<div class="traj-wrap"><svg class="traj-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>${metaHtml}</div>`;
+}
+
+function renderPlotExtrusionTime(capasInsp, insp) {
+  const pts = (capasInsp || []).filter(r => r && r.c != null && r.dt != null && Number(r.dt) > 0);
+  if (!pts.length) return "";
+  const vals = pts.map(p => Number(p.dt));
+  const rawMax = Math.max(...vals, 4);
+  const stepY = rawMax <= 10 ? 2 : (rawMax <= 30 ? 5 : Math.ceil(rawMax / 4 / 5) * 5);
+  const maxY = Math.ceil(rawMax / stepY) * stepY;
+  const W = 780, H = 200;
+  const cMin = Number(pts[0].c), cMax = Number(pts[pts.length - 1].c);
+  const spanC = Math.max(1, cMax - cMin);
+  const xPx = c => ((c - cMin) / spanC) * W;
+  const yPx = v => H - (Math.max(0, v) / maxY) * H;
+  const xPct = c => ((c - cMin) / spanC) * 100;
+  const yPct = v => (1 - Math.max(0, v) / maxY) * 100;
+
+  const traceD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xPx(Number(p.c)).toFixed(1)} ${yPx(Number(p.dt)).toFixed(1)}`).join(" ");
+  const areaD = `${traceD} V${H} H0 Z`;
+  const yTicks = [];
+  for (let v = 0; v <= maxY; v += stepY) yTicks.push(v);
+  const gridD = yTicks.map(v => `M0 ${yPx(v).toFixed(1)}H${W}`).join(" ");
+  const yHtml = yTicks.map(v => `<span class="pl-lbl pl-y" style="top:${yPct(v).toFixed(2)}%">${v}</span>`).join("");
+
+  let inspSvg = "", inspLbl = "";
+  if (insp && insp.disponible && insp.capa_objetivo != null) {
+    const ic = Number(insp.capa_objetivo);
+    const ix = xPx(ic), bx1 = xPx(insp.ventana.capa_desde), bx2 = Math.max(bx1 + 6, xPx(insp.ventana.capa_hasta));
+    inspSvg = `<rect x="${bx1.toFixed(1)}" y="0" width="${(bx2 - bx1).toFixed(1)}" height="${H}" fill="var(--brand-blue)" fill-opacity=".11"/><line x1="${ix.toFixed(1)}" y1="0" x2="${ix.toFixed(1)}" y2="${H}" stroke="var(--brand-blue)" stroke-width="1.6" stroke-dasharray="4 3"/>`;
+    const ixPct = Math.max(12, Math.min(88, xPct(ic)));
+    inspLbl = `<span class="pl-lbl pl-height-lbl mono" style="left:${ixPct.toFixed(2)}%">Z = ${insp.altura_mm.toFixed(1)} mm · C${ic}</span>`;
+  }
+  const unitTxt = state.lang === "en" ? "s (extrusion dt)" : "s (dt extrusión)";
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <path d="${gridD}" fill="none" stroke="var(--rule)"/>
+      ${inspSvg}
+      <path d="${areaD}" fill="var(--flow)" fill-opacity=".12"/>
+      <path d="${traceD}" fill="none" stroke="var(--flow)" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+    </svg>
+    <span class="pl-lbl pl-unit">${escHtml(unitTxt)}</span>
+    ${yHtml}
+    ${inspLbl}
+    <span class="pl-lbl pl-x" style="left:0;transform:none">C${cMin}</span>
+    <span class="pl-lbl pl-x" style="right:0;transform:none">C${cMax}</span>
+  `;
+}
+
 function renderEmptyStage(ctx, m, bloqueo) {
   const imgInfo = ctx.imagen_impresora || {};
   const media = (imgInfo.disponible && imgInfo.data_uri)
@@ -9128,11 +10556,15 @@ function render() {
   document.getElementById("b-lang-en").classList.toggle("active", state.lang === "en");
 
   // Textos del header y menú Opciones
+  const verEl = document.getElementById("brand-version");
+  if (verEl) verEl.textContent = `v${DATOS.version || "0.4.0"}`;
   document.getElementById("lbl-open-gcode").textContent = t("openGcode");
   document.getElementById("lbl-options").textContent = t("optionsBtn");
   document.getElementById("lbl-opt-prof").textContent = t("optProf");
   document.getElementById("lbl-opt-csv").textContent = t("optCsv");
   document.getElementById("lbl-opt-csv-sub").textContent = t("optCsvSub");
+  const dockOptLbl = document.getElementById("lbl-opt-dock");
+  if (dockOptLbl) dockOptLbl.textContent = t("optDock");
   document.getElementById("lbl-opt-comm").textContent = t("optComm");
   document.getElementById("lbl-opt-demo").textContent = t("optDemo");
   document.getElementById("lbl-opt-demo-sub").textContent = t("optDemoSub");
@@ -9174,6 +10606,14 @@ function render() {
   const durTxt = fmtDurShort(ctx.duracion_planeada_s);
   document.getElementById("hw-time-wrap").classList.toggle("hidden", !durTxt);
   document.getElementById("hw-time").textContent = durTxt || "";
+
+  const diffEl = document.getElementById("hw-diff-chip");
+  const diffAnt = (DATOS.resumen_tarjetita || {}).diff_anterior || null;
+  if (diffEl) {
+    const showDiff = !!(diffAnt && diffAnt.disponible);
+    diffEl.classList.toggle("hidden", !showDiff);
+    if (showDiff) diffEl.textContent = state.lang === "en" ? (diffAnt.texto_en || diffAnt.texto_es || "") : (diffAnt.texto_es || "");
+  }
 
   // Determinar hallazgos vs datos faltantes (R04: usa fuente común dinámica avisosEfectivos)
   const avisosAll = avisosEfectivos(m, mg);
@@ -9231,9 +10671,15 @@ function render() {
           ? (state.lang === "en" ? `${mHolg[1]} mm interference` : `${mHolg[1]} mm interferencia`)
           : (state.lang === "en" ? `${mHolg[1]} mm clearance` : `${mHolg[1]} mm holgura`))
       : (state.lang === "en" ? "Interference risk" : "Posible interferencia");
-    const detTrSinDup = String(bloqueoTraslado.detalle || "").replace(/\s*Recomendación:.*$/i, "");
+    const detTrSinDup = String(bloqueoTraslado.detalle || "").replace(/\s*(?:Recomendación:|Si el trabajo lo permite,).*$/i, "");
     findingHtml = escHtml(traducirTextoDinamico(detTrSinDup));
-    adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
+    const actOrcaTr = bloqueoTraslado.accion_orca || bn.accion_orca || null;
+    const advTrTxt = actOrcaTr
+      ? (state.lang === "en"
+          ? `Switch ${actOrcaTr.ajuste_en || "Print sequence"} to «${actOrcaTr.a_en || "By layer"}» or re-space objects.`
+          : `Cambia ${actOrcaTr.ajuste_es || "Secuencia de impresión"} a «${actOrcaTr.a_es || "Por capa"}» o reordena la placa.`)
+      : traducirTextoDinamico(bn.accion || "");
+    adviceHtml = `${SVG_IC.advice}<span>${escHtml(advTrTxt)}</span>`;
   } else if (tieneVernier) {
     const isErr = bn.severidad === "ROJO";
     statusCls = isErr ? "" : "info";
@@ -9342,15 +10788,26 @@ function render() {
     findingHtml = escHtml(traducirTextoDinamico(p0.detalle || ""));
     adviceHtml = `${SVG_IC.advice}<span>${escHtml(traducirTextoDinamico(bn.accion || ""))}</span>`;
   } else {
-    statusCls = esSoloPerfil ? "info" : "ok";
-    statusIc = esSoloPerfil ? SVG_IC.info : SVG_IC.ok;
-    statusTxt = esSoloPerfil ? t("statusProfile") : t("statusOk");
-    heroTitle = esSoloPerfil ? t("heroProfileOk") : t("heroOkTitle");
-    heroBadge = "OK";
-    heroBadgeCls = "ok";
+    const seqNoEval = faltantesAvisos.some(a => a.codigo === "SECUENCIA_NO_DECLARADA");
+    const slotsSinLimHero = !esSoloPerfil && ((gFlow.slots_sin_limite_flujo || []).length > 0);
+    const revParcial = !esSoloPerfil && (seqNoEval || slotsSinLimHero);
+    statusCls = esSoloPerfil ? "info" : (revParcial ? "warn" : "ok");
+    statusIc = esSoloPerfil ? SVG_IC.info : (revParcial ? SVG_IC.warn : SVG_IC.ok);
+    statusTxt = esSoloPerfil ? t("statusProfile") : (revParcial ? (state.lang === "en" ? "PARTIAL CHECK" : "REVISIÓN PARCIAL") : t("statusOk"));
+    heroTitle = esSoloPerfil ? t("heroProfileOk") : (revParcial ? (state.lang === "en" ? "No conflicts found · incomplete data" : "Sin conflictos · revisión parcial") : t("heroOkTitle"));
+    heroBadge = revParcial ? (state.lang === "en" ? "Partial" : "Parcial") : "OK";
+    heroBadgeCls = revParcial ? "warn" : "ok";
     if (esSoloPerfil) {
       findingHtml = escHtml(traducirTextoDinamico(bn.resumen || ""));
       adviceHtml = `${SVG_IC.advice}<span>${t("adviceProfileOk")}</span>`;
+    } else if (revParcial) {
+      const motParts = [];
+      if (seqNoEval) motParts.push(state.lang === "en" ? "print sequence not declared (travels not evaluable)" : "secuencia de impresión no declarada (traslados no evaluables)");
+      if (slotsSinLimHero) motParts.push(state.lang === "en" ? "active filament without volumetric flow cap" : "filamento activo sin límite volumétrico declarado");
+      findingHtml = escHtml(
+        (state.lang === "en" ? "Could not evaluate completely: " : "No se pudo evaluar por completo: ") + motParts.join(" · ") + "."
+      );
+      adviceHtml = `${SVG_IC.advice}<span>${escHtml(state.lang === "en" ? "Check the Not set panel and Preview before printing." : "Revisa el panel Sin declarar y Previsualización antes de imprimir.")}</span>`;
     } else if (flujoTopado) {
       const nTop = Number(gFlow.capas_topadas_total || 0);
       findingHtml = t("findingFlowCappedTpl")
@@ -9427,14 +10884,67 @@ function render() {
     if (inM && document.activeElement !== inM && Number(inM.value) !== state.marginPct) inM.value = String(state.marginPct);
   }
 
-  // Selector de gráfica (cuando hay CSV térmico + curva de flujo o escalones)
+  // Selector de gráfica (2 pestañas v0.4: Trayectorias | Flujo y tiempo, + sub-toggle de eje único)
+  const geomTray = DATOS.geometria_trayectorias || {};
+  const tieneGeom = !esSoloPerfil && !!(geomTray.disponible && ((geomTray.objetos && geomTray.objetos.length) || (geomTray.perfil_xz && geomTray.perfil_xz.length)));
+  const tieneDt = !esSoloPerfil && (DATOS.capas_inspeccion || []).some(r => r && r.dt != null && Number(r.dt) > 0);
+  const tabStage = resolverStageTab();
+  const stageBar = document.getElementById("stage-bar");
+  const showStageBar = !esSoloPerfil && !tieneVernier && (tieneGeom || tieneFlow || tieneDt);
+  if (stageBar) {
+    stageBar.classList.toggle("hidden", !showStageBar);
+    if (showStageBar) {
+      const bTraj = document.getElementById("st-traj");
+      const bFlow = document.getElementById("st-flow");
+      const dotTraj = bloqueoTraslado ? `<span class="stage-dot"></span>` : "";
+      const dotFlow = (!bloqueoTraslado && !hallazgosAll.length) ? `<span class="stage-dot ok"></span>` : "";
+      bTraj.innerHTML = `${dotTraj}${escHtml(t("stageTraj"))}`;
+      bFlow.innerHTML = `${dotFlow}${escHtml(t("stageFlow"))}`;
+      bTraj.classList.toggle("hidden", !tieneGeom);
+      bTraj.classList.toggle("active", tabStage === "traj");
+      bFlow.classList.toggle("active", tabStage !== "traj");
+      bTraj.setAttribute("aria-selected", String(tabStage === "traj"));
+      bFlow.setAttribute("aria-selected", String(tabStage !== "traj"));
+
+      const scaleEl = document.getElementById("scale-note");
+      if (scaleEl) {
+        const showScale = tabStage === "traj" && state.trajProj === "xz";
+        scaleEl.classList.toggle("hidden", !showScale);
+        scaleEl.textContent = t("scaleMag");
+      }
+      const subPills = document.getElementById("stage-sub-pills");
+      const subA = document.getElementById("sub-a");
+      const subB = document.getElementById("sub-b");
+      if (subPills && subA && subB) {
+        if (tabStage === "traj") {
+          subPills.classList.remove("hidden");
+          subA.textContent = t("projXZ");
+          subB.textContent = t("projXY");
+          subA.classList.toggle("active", state.trajProj === "xz");
+          subB.classList.toggle("active", state.trajProj === "xy");
+        } else if (tieneFlow && tieneDt && state.chartMode !== "thermal") {
+          subPills.classList.remove("hidden");
+          subA.textContent = t("subFlow");
+          subB.textContent = t("subDt");
+          subA.classList.toggle("active", state.flowSub !== "dt");
+          subB.classList.toggle("active", state.flowSub === "dt");
+        } else {
+          subPills.classList.add("hidden");
+        }
+      }
+    }
+  }
+
   const canToggleChart = tieneTerm && (tieneFlow || tieneVernier);
   const cmPills = document.getElementById("chart-mode-pills");
   cmPills.classList.toggle("hidden", !canToggleChart);
   let modoGraf = "empty";
   if (tieneTerm && state.chartMode === "thermal") modoGraf = "thermal";
   else if (tieneVernier) modoGraf = "steps";
+  else if (showStageBar && tabStage === "traj" && tieneGeom) modoGraf = "traj";
+  else if (showStageBar && state.flowSub === "dt" && tieneDt) modoGraf = "dt";
   else if (tieneFlow) modoGraf = "flow";
+  else if (tieneGeom) modoGraf = "traj";
   else if (tieneTerm) modoGraf = "thermal";
 
   if (canToggleChart) {
@@ -9450,7 +10960,11 @@ function render() {
   const figEl = document.getElementById("plot-figure");
   const plotBox = document.getElementById("plot-box");
   figEl.classList.toggle("is-empty", modoGraf === "empty");
-  if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow, insp);
+  figEl.classList.toggle("is-traj", modoGraf === "traj");
+  figEl.classList.toggle("is-staged", showStageBar && modoGraf !== "traj" && modoGraf !== "empty");
+  if (modoGraf === "traj") plotBox.innerHTML = renderPlotTrajectories(geomTray, insp);
+  else if (modoGraf === "dt") plotBox.innerHTML = renderPlotExtrusionTime(DATOS.capas_inspeccion || [], insp);
+  else if (modoGraf === "flow") plotBox.innerHTML = renderPlotFlow(gFlow, insp);
   else if (modoGraf === "thermal") plotBox.innerHTML = renderPlotThermal(gTerm, insp);
   else if (modoGraf === "steps") plotBox.innerHTML = renderPlotSteps(pr, m);
   else plotBox.innerHTML = renderEmptyStage(ctx, m, bloqueo);
@@ -9463,7 +10977,9 @@ function render() {
     if (mostrarTriangulo) {
       const focoMed = document.activeElement && document.activeElement.id === "measured-flow-in";
       const prevSel = focoMed ? document.activeElement.selectionStart : null;
-      const valDecl = mg.declarado != null ? `${fmt(mg.declarado)} mm³/s` : "—";
+      const valDecl = mg.limNoComp
+        ? (state.lang === "en" ? "Not comparable" : "No comparable")
+        : (mg.declarado != null ? `${fmt(mg.declarado)} mm³/s` : "—");
       const pctTxt = mg.pctCerca != null ? ` · ${mg.pctCerca}${state.lang === "en" ? "%" : " %"} ${t("mtNearCap")}` : "";
       const p98Txt = mg.gcodeP98 != null ? `P98 ${fmt(mg.gcodeP98)}` : "";
       const maxDiff = mg.gcodeMax != null && (mg.gcodeP98 == null || Math.abs(mg.gcodeMax - mg.gcodeP98) >= 0.1);
@@ -9479,7 +10995,11 @@ function render() {
       } else if (mg.margenPct != null) {
         const dCls = (mg.margenPct < 0 || mg.maxExcedeMedido) ? "is-hot" : ((mg.margenPct < 10 || mg.maxExcedeTechoOp) ? "is-warn" : "");
         const maxWarn = mg.maxExcedeMedido ? (state.lang === "en" ? " · Max > cap" : " · Máx > tope") : "";
-        deltaHtml = `<span class="mt-item"><span>${escHtml(t("mtMargin"))} @ ${mg.objetivoPct}%:</span><strong class="mt-delta mono ${dCls}">${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}${state.lang === "en" ? "%" : " %"}${escHtml(maxWarn)}</strong><span class="origin-tag is-derived">${escHtml(t("originDerived"))}</span><span class="conv-note">${escHtml(t("convEditable"))}</span></span>`;
+        const eqTxt = (mg.medido != null && mg.techoOp != null && mg.gcodePico != null)
+          ? `${Number(mg.medido).toFixed(2)} × ${mg.objetivoPct}% = ${Number(mg.techoOp).toFixed(2)} mm³/s → (${Number(mg.techoOp).toFixed(2)} − ${Number(mg.gcodePico).toFixed(2)}) / ${Number(mg.techoOp).toFixed(2)} = ${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}%`
+          : "";
+        const eqHtml = eqTxt ? `<details class="formula-details"><summary>${escHtml(t("formulaBtn"))}</summary><div class="formula-eq mono">${escHtml(eqTxt)}</div></details>` : "";
+        deltaHtml = `<span class="mt-item"><span>${escHtml(t("mtMargin"))} @ ${mg.objetivoPct}%:</span><strong class="mt-delta mono ${dCls}">${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)}${state.lang === "en" ? "%" : " %"}${escHtml(maxWarn)}</strong><span class="origin-tag is-derived">${escHtml(t("originDerived"))}</span><span class="conv-note">${escHtml(t("convEditable"))}</span></span>${eqHtml}`;
       }
       if (!focoMed) {
         mtEl.innerHTML =
@@ -9520,7 +11040,10 @@ function render() {
       if (document.activeElement !== inH) inH.value = state.alturaMm != null ? state.alturaMm.toFixed(1) : "";
     }
     const origEl = document.getElementById("height-origin");
-    if (origEl) origEl.textContent = t("originMeasured");
+    if (origEl) {
+      origEl.classList.toggle("hidden", state.alturaMm == null);
+      origEl.textContent = tieneVernier ? t("originMeasured") : t("originSelected");
+    }
     const clrBtn = document.getElementById("height-clear");
     if (clrBtn) {
       clrBtn.classList.toggle("hidden", state.alturaMm == null);
@@ -9559,6 +11082,38 @@ function render() {
   hint.textContent = t("hintPaste");
   const actRow = document.getElementById("actions-row");
   if (actRow) actRow.classList.toggle("hidden", !bloqueo && !conTope);
+
+  // Columna derecha: Tarjeta prioritaria «Qué revisar en OrcaSlicer» (v0.4)
+  const secOrcaAct = document.getElementById("sec-orca-action");
+  const hrOrcaAct = document.getElementById("hr-orca-action");
+  const avisoHeroObj = hallazgosAll.find(a => a.codigo === heroAvisoCodigo) || hallazgosAll[0] || null;
+  const accionOrca = (avisoHeroObj && avisoHeroObj.accion_orca) || bn.accion_orca || null;
+  const showOrcaAct = !!(accionOrca && !esSoloPerfil && (bloqueo || bloqueoTraslado || hallazgosAll.length > 0));
+  if (secOrcaAct && hrOrcaAct) {
+    secOrcaAct.classList.toggle("hidden", !showOrcaAct);
+    hrOrcaAct.classList.toggle("hidden", !showOrcaAct);
+    if (showOrcaAct) {
+      const isEn = state.lang === "en";
+      document.getElementById("lbl-orca-action").textContent = t("orcaActionH");
+      const origAct = document.getElementById("orig-orca-action");
+      if (origAct) origAct.textContent = etiquetaOrigen((avisoHeroObj && avisoHeroObj.origen) || "G-CODE");
+      const esWarnAct = !(avisoHeroObj && avisoHeroObj.severidad === "ROJO");
+      document.getElementById("box-orca-action").innerHTML = `
+        <div class="orca-action-card${esWarnAct ? " is-warn" : ""}">
+          <div class="orca-action-lead">${escHtml(isEn ? (accionOrca.lead_en || accionOrca.lead_es) : accionOrca.lead_es)}</div>
+          <div class="orca-path-box mono">${escHtml(isEn ? (accionOrca.ruta_en || accionOrca.ruta_es) : accionOrca.ruta_es)}</div>
+          <div class="orca-setting-row">
+            <span class="orca-setting-name">${escHtml(isEn ? (accionOrca.ajuste_en || accionOrca.ajuste_es) : accionOrca.ajuste_es)}</span>
+            <span class="orca-setting-val">
+              <span class="orca-val-old">${escHtml(isEn ? (accionOrca.de_en || accionOrca.de_es) : accionOrca.de_es)}</span>
+              <span>→</span>
+              <span class="orca-val-new">${escHtml(isEn ? (accionOrca.a_en || accionOrca.a_es) : accionOrca.a_es)}</span>
+            </span>
+          </div>
+          <div class="orca-action-note">${escHtml(isEn ? (accionOrca.nota_en || accionOrca.nota_es) : accionOrca.nota_es)}</div>
+        </div>`;
+    }
+  }
 
   // Columna derecha: Qué cambió cerca de X mm (inspección asimétrica en vivo + selector de objeto)
   const secHr = document.getElementById("sec-height-report");
@@ -9647,8 +11202,18 @@ function render() {
     }
   }
 
-  // Columna derecha: Sin declarar (cámara, material boquilla si falta)
+  // Columna derecha: Sin declarar (cámara, material boquilla y slots activos sin límite de flujo)
   const filasMissing = [];
+  (gFlow.slots_sin_limite_flujo || []).forEach(sl => {
+    const obsV = sl.flujo_max_observado_mm3s != null ? `${Number(sl.flujo_max_observado_mm3s).toFixed(1)} mm³/s` : "—";
+    const titSl = state.lang === "en"
+      ? `${t("slotNoLimTitle")} ${sl.slot} · ${t("slotNoLimSub")}`
+      : `${t("slotNoLimTitle")} ${sl.slot} · ${t("slotNoLimSub")}`;
+    const detSl = state.lang === "en"
+      ? `Observed peak ${obsV} has no declared profile cap to compare against.`
+      : `Pico observado ${obsV} sin tope comparable en el perfil.`;
+    filasMissing.push(`<li>${SVG_IC.missing}<span class="item-name">${escHtml(titSl)}</span><p class="detail">${escHtml(detSl)}</p></li>`);
+  });
   faltantesAvisos.forEach(a => {
     const fam = ctx.familia_material || "ASA";
     const tit = a.codigo === "CAMARA_NO_DEFINIDA"
@@ -9665,6 +11230,17 @@ function render() {
   document.getElementById("list-missing").innerHTML = filasMissing.length
     ? filasMissing.join("")
     : `<li class="is-ok">${SVG_IC.ok}<span class="item-name" style="color:var(--muted);">${escHtml(t("missingEmpty"))}</span></li>`;
+
+  // v0.4: colapsar secciones vacías cuando ya hay contenido prioritario en el panel derecho (cero espacio muerto)
+  const hayContextoDerecho = showOrcaAct || !!(insp && insp.disponible) || filasTel.length > 0;
+  const ocultarFindings = hayContextoDerecho && todosAside.length === 0;
+  const ocultarMissing = hayContextoDerecho && filasMissing.length === 0;
+  const secF = document.getElementById("sec-findings");
+  const hrF = document.getElementById("hr-findings");
+  const secM = document.getElementById("sec-missing");
+  if (secF) secF.classList.toggle("hidden", ocultarFindings);
+  if (secM) secM.classList.toggle("hidden", ocultarMissing);
+  if (hrF) hrF.classList.toggle("hidden", ocultarFindings || ocultarMissing);
 
   // Parámetros físicos al pie de la columna derecha (oculta vacíos para no contradecir "Sin declarar: 0")
   const cods = new Set(avisosAll.map(a => a.codigo));
@@ -9722,11 +11298,912 @@ iniciarPuenteOrca();
 """
 
 # ==========================================================================
+# MÓDULO: replix_check/panel_dock.py
+# ==========================================================================
+
+import json
+import re
+from typing import Any
+
+
+
+def _dock_json_seguro(datos: dict[str, Any]) -> str:
+    crudo = json.dumps(datos, ensure_ascii=False)
+    return (
+        crudo.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def generar_html_dock(
+    resultado: dict[str, Any],
+    tema_inicial: str = "dark",
+    idioma_inicial: str = "es",
+) -> str:
+    """Genera el HTML autocontenido del panel acoplado de ~296 px."""
+    modo = "light" if str(tema_inicial).lower().endswith("light") else "dark"
+    lang = "en" if str(idioma_inicial).lower().startswith("en") else "es"
+    paquete = dict(resultado or {})
+    if "resumen_tarjetita" not in paquete:
+        paquete["resumen_tarjetita"] = construir_resumen_tarjetita(paquete)
+    datos_json = _dock_json_seguro(paquete)
+    mapa_sub = {
+        "__DOCK_DATOS__": datos_json,
+        "__DOCK_MODO__": modo,
+        "__DOCK_LANG__": lang,
+    }
+    return re.sub(
+        r"__DOCK_DATOS__|__DOCK_MODO__|__DOCK_LANG__",
+        lambda m: mapa_sub[m.group(0)],
+        _PLANTILLA_DOCK_HTML,
+    )
+
+
+_PLANTILLA_DOCK_HTML = r"""<!DOCTYPE html>
+<html lang="es-MX" data-theme="__DOCK_MODO__">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Replix Check v0.4.0</title>
+<style>
+:root {
+  --bg: #171A1F;
+  --panel: #1F2227;
+  --panel-alt: #262A31;
+  --plot-bg: #15181C;
+  --border: #333942;
+  --border-strong: #454E5A;
+  --text: #F2F5F9;
+  --text-2: #B4BFCB;
+  --text-3: #83909F;
+  --accent: #70CEFB;
+  --accent-bg: rgba(112, 206, 251, 0.13);
+  --accent-border: rgba(112, 206, 251, 0.36);
+  --brand-green: #10B981;
+  --ok: #53D39B;
+  --ok-bg: rgba(83, 211, 155, 0.13);
+  --ok-border: rgba(83, 211, 155, 0.35);
+  --warn: #EDBE72;
+  --warn-bg: rgba(237, 190, 114, 0.13);
+  --warn-border: rgba(237, 190, 114, 0.36);
+  --danger: #FF8C61;
+  --danger-bg: rgba(255, 140, 97, 0.14);
+  --danger-border: rgba(255, 140, 97, 0.44);
+}
+html[data-theme="light"] {
+  --bg: #F4F5F7;
+  --panel: #FFFFFF;
+  --panel-alt: #F4F6F8;
+  --plot-bg: #F7FAFC;
+  --border: #D9E0E7;
+  --border-strong: #C2CCD6;
+  --text: #18202A;
+  --text-2: #4D5B6A;
+  --text-3: #647382;
+  --accent: #0077A8;
+  --accent-bg: rgba(0, 119, 168, 0.10);
+  --accent-border: rgba(0, 119, 168, 0.32);
+  --ok: #087B4D;
+  --ok-bg: rgba(8, 123, 77, 0.10);
+  --ok-border: rgba(8, 123, 77, 0.30);
+  --warn: #9A5F00;
+  --warn-bg: rgba(154, 95, 0, 0.10);
+  --warn-border: rgba(154, 95, 0, 0.30);
+  --danger: #C23B1A;
+  --danger-bg: rgba(194, 59, 26, 0.09);
+  --danger-border: rgba(194, 59, 26, 0.34);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%;
+  min-height: 100%;
+  overflow-x: hidden;
+  background: var(--panel);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 12.5px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+.dock-wrap {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dock-head {
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.dock-brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.dock-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.dock-name span { color: var(--accent); }
+.dock-ver {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.head-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pill.danger { background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger); }
+.pill.warn { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); }
+.pill.ok { background: var(--ok-bg); border: 1px solid var(--ok-border); color: var(--ok); }
+.pill.info { background: var(--accent-bg); border: 1px solid var(--accent-border); color: var(--accent); }
+.mini-btn {
+  width: 23px;
+  height: 23px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mini-btn:hover { border-color: var(--border-strong); color: var(--text); }
+.dock-diff {
+  margin: 8px 11px 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 700;
+}
+.dock-notice {
+  margin: 6px 11px 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.28;
+}
+.dock-viz {
+  margin: 7px 11px 0;
+  background: var(--plot-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px 5px;
+}
+.dock-viz > svg { width: 100%; height: auto; display: block; }
+.viz-hero-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.dock-viz .viz-hero-svg { width: 46px; height: 42px; display: block; flex-shrink: 0; }
+.viz-hero-txt { min-width: 0; flex: 1; }
+.viz-hero-t1 {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-bg);
+  flex-shrink: 0;
+}
+.live-dot.busy { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+.viz-hero-t2 { font-size: 11px; color: var(--text-2); margin-top: 2px; line-height: 1.3; }
+.dock-list {
+  padding: 6px 11px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dock-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+}
+.dock-item.danger { border-left: 3px solid var(--danger); }
+.dock-item.warn { border-left: 3px solid var(--warn); }
+.dock-item.ok { border-left: 3px solid var(--ok); }
+.dock-item.info { border-left: 3px solid var(--accent); }
+.dock-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.dock-ico svg { width: 14px; height: 14px; stroke: currentColor; }
+.dock-ico.danger { background: var(--danger-bg); color: var(--danger); }
+.dock-ico.warn { background: var(--warn-bg); color: var(--warn); }
+.dock-ico.ok { background: var(--ok-bg); color: var(--ok); }
+.dock-ico.accent { background: var(--accent-bg); color: var(--accent); }
+.dock-txt { min-width: 0; flex: 1; }
+.dock-t1 { font-size: 12px; font-weight: 700; color: var(--text); line-height: 1.22; }
+.dock-t2 { font-size: 11px; color: var(--text-2); margin-top: 2px; line-height: 1.24; }
+.swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,0.28);
+  display: inline-block;
+}
+.dock-grid {
+  margin: 6px 11px 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.m-cell {
+  background: var(--plot-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 7px;
+  min-width: 0;
+}
+.m-lbl {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.m-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-val.ok { color: var(--ok); }
+.m-val.warn { color: var(--warn); }
+.m-val.danger { color: var(--danger); }
+.dock-caps {
+  margin: 6px 11px 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.caps-hd {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+}
+.cap-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.25;
+}
+.cap-row strong { color: var(--text); font-weight: 650; }
+.cap-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.dock-teaser {
+  margin: 6px 11px 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.28;
+}
+.dock-teaser strong { color: var(--text); }
+.dock-extra {
+  padding: 5px 11px 0;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.dock-foot {
+  padding: 7px 11px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dock-btns {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+}
+.dock-btns-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.btn-z {
+  height: 31px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-alt);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.btn-z:hover { border-color: var(--accent); color: var(--accent); }
+.btn-z svg { width: 12px; height: 12px; stroke: currentColor; }
+.btn-main {
+  height: 32px;
+  width: 100%;
+  border-radius: 6px;
+  border: none;
+  background: var(--accent);
+  color: #08131A;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+html[data-theme="light"] .btn-main { color: #FFFFFF; }
+.btn-main:hover { filter: brightness(1.06); }
+.btn-main.subtle {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+.btn-main.subtle:hover { background: var(--accent); color: #08131A; }
+html[data-theme="light"] .btn-main.subtle:hover { color: #FFFFFF; }
+.dock-subfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.hidden-file { display: none; }
+</style>
+</head>
+<body>
+<div id="dock-root" class="dock-wrap"></div>
+<input id="dock-file-gcode" class="hidden-file" type="file" accept=".gcode,.gco,.g,.gz" onchange="dockOnGcodeFile(this)" />
+<script>
+let DOCK_DATOS = __DOCK_DATOS__;
+let DOCK_VERSION = 0;
+let DOCK_LAMINANDO = false;
+let DOCK_AVISO = "";
+const DOCK_MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const dockState = {
+  modo: "__DOCK_MODO__",
+  lang: "__DOCK_LANG__",
+};
+
+const DOCK_LOGO_SVG = `<svg width="20" height="20" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+  <rect x="6" y="4" width="12" height="106" rx="2.5" fill="var(--text)"/>
+  <path d="M 22 4 H 70 C 90 4 102 15 102 33 C 102 51 90 62 70 62 H 22 Z M 35 16 V 50 H 67 C 81 50 88 44 88 33 C 88 22 81 16 67 16 Z" fill="var(--text)"/>
+  <rect x="52" y="18" width="29" height="28" rx="4" fill="#70CEFB"/>
+  <path d="M 22 70 H 50 L 72 110 H 55 L 36 77 H 22 Z" fill="var(--text)"/>
+  <circle cx="94" cy="94" r="21" fill="#10B981" stroke="var(--panel)" stroke-width="5"/>
+  <path d="M 84 94.5 L 91.5 102 L 105.5 86.5" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
+const DOCK_IC = {
+  collision: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>`,
+  fan: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12c0-3 2.5-5 5-5 2.2 0 4 1.8 4 4 0 2.5-2 4.5-5 4.5H12"/><path d="M12 12c0 3-2.5 5-5 5-2.2 0-4-1.8-4-4 0-2.5 2-4.5 5-4.5h4"/><circle cx="12" cy="12" r="1.5"/></svg>`,
+  nozzle: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h10v6l-3 5v4l-2 3-2-3v-4l-3-5V3z"/></svg>`,
+  temp: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>`,
+  flow: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 12l6-4"/></svg>`,
+  layers: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+  ok: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.3 4.8-5"/></svg>`,
+  warn: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+};
+
+function dockEsc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function dockPost(msg) {
+  try {
+    if (window.orca && typeof window.orca.postMessage === "function") {
+      window.orca.postMessage(msg);
+    }
+  } catch (e) {}
+}
+
+function dockToggleLang() {
+  dockState.lang = dockState.lang === "en" ? "es" : "en";
+  renderDock();
+}
+
+function dockToggleTema() {
+  dockState.modo = dockState.modo === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", dockState.modo);
+  renderDock();
+}
+
+function dockAbrirDetalles(foco) {
+  dockPost({ cmd: "ver_detalles", foco: foco || "" });
+}
+
+function dockAbrirGcode() {
+  const inp = document.getElementById("dock-file-gcode");
+  if (inp) { inp.value = ""; inp.click(); }
+}
+
+function dockOnGcodeFile(inp) {
+  const f = inp && inp.files && inp.files[0];
+  if (!f) return;
+  if (f.size > DOCK_MAX_UPLOAD_BYTES) {
+    DOCK_AVISO = dockState.lang === "en" ? "G-code file exceeds 25 MB limit." : "El archivo G-code supera el límite de 25 MB.";
+    renderDock();
+    return;
+  }
+  DOCK_AVISO = "";
+  const rd = new FileReader();
+  rd.onload = () => {
+    const res = String(rd.result || "");
+    const idx = res.indexOf(",");
+    const b64 = idx >= 0 ? res.slice(idx + 1) : res;
+    dockPost({ cmd: "cargar_gcode", nombre: f.name, b64 });
+  };
+  rd.readAsDataURL(f);
+}
+
+function fmtDurCorto(seg) {
+  const s = Number(seg || 0);
+  if (!isFinite(s) || s <= 0) return "—";
+  const totMin = Math.floor(s / 60);
+  const h = Math.floor(totMin / 60);
+  const m = totMin % 60;
+  return h > 0 ? `${h}h ${m}m` : `${Math.max(1, m)}m`;
+}
+
+function fmtBoquillaCorta(mat, isEn) {
+  const low = String(mat || "").toLowerCase();
+  if (!low || low.includes("no declar")) return isEn ? "Not set" : "Sin tipo";
+  if (low.includes("endurec") || low.includes("hardened")) return isEn ? "Hardened" : "Endurecido";
+  if (low.includes("laton") || low.includes("latón") || low.includes("brass")) return isEn ? "Brass" : "Latón";
+  if (low.includes("inox") || low.includes("stainless")) return isEn ? "Stainless" : "Inox";
+  return String(mat).slice(0, 14);
+}
+
+function renderDockViz(tarj, geom, ctx) {
+  const isEn = dockState.lang === "en";
+  const tipo = tarj.dibujo_tipo || "listo";
+  const met = tarj.metricas || {};
+  const est = tarj.estado || "LISTO";
+
+  if (tipo === "choque") {
+    const holg = met.holgura_mm != null ? `${Number(met.holgura_mm).toFixed(2)} mm` : "—";
+    const cruces = (geom && geom.cruces) || [];
+    const c0 = cruces[0] || {};
+    const zEfC = (c0.z_pieza_sobre != null && c0.holgura_mm != null)
+      ? (Number(c0.z_pieza_sobre) + Number(c0.holgura_mm))
+      : ((c0.z0 != null && c0.z1 != null) ? Math.min(Number(c0.z0), Number(c0.z1)) : (c0.z0 != null ? Number(c0.z0) : (c0.z1 != null ? Number(c0.z1) : null)));
+    const zTxt = zEfC != null ? `Z ${zEfC.toFixed(1)} mm` : (isEn ? "By object" : "Por objeto");
+    const badgeCh = holg !== "—" ? `${zTxt} · ${holg}` : zTxt;
+    return `<div class="dock-viz"><svg viewBox="0 0 264 76" aria-hidden="true">
+      <line x1="12" y1="68" x2="252" y2="68" stroke="var(--border-strong)" stroke-width="1.5"/>
+      <rect x="30" y="20" width="66" height="48" rx="2.5" fill="var(--panel-alt)" stroke="var(--text-3)" stroke-width="1.4"/>
+      <text x="63" y="47" text-anchor="middle" fill="var(--text-2)" font-size="9.5" font-weight="600">${isEn ? "Part 1" : "Pieza 1"}</text>
+      <rect x="162" y="28" width="66" height="40" rx="2.5" fill="rgba(112,206,251,0.14)" stroke="var(--accent)" stroke-width="1.4"/>
+      <text x="195" y="51" text-anchor="middle" fill="var(--accent)" font-size="9.5" font-weight="600">${isEn ? "Part 2" : "Pieza 2"}</text>
+      <rect x="54" y="20" width="42" height="9" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="1.1"/>
+      <line x1="58" y1="28" x2="164" y2="28" stroke="var(--danger)" stroke-width="2.2" stroke-dasharray="4 3"/>
+      <path d="M53 10 H63 V18 L58 25 L53 18 Z" fill="var(--danger)"/>
+      <rect x="96" y="4" width="122" height="17" rx="4" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="1"/>
+      <text x="157" y="15.5" text-anchor="middle" fill="var(--danger)" font-size="9.5" font-weight="700">${dockEsc(badgeCh)}</text>
+    </svg></div>`;
+  }
+
+  if (tipo === "ventilador") {
+    const fVal = ctx.fan_max_pct != null ? `${Math.round(Number(ctx.fan_max_pct))}%` : "—";
+    const mat = ctx.familia_material || ctx.material || "—";
+    return `<div class="dock-viz"><svg viewBox="0 0 264 76" aria-hidden="true">
+      <line x1="12" y1="68" x2="252" y2="68" stroke="var(--border-strong)" stroke-width="1.5"/>
+      <path d="M40 68 L48 22 L120 22 L128 68 Z" fill="var(--panel-alt)" stroke="var(--text-3)" stroke-width="1.4"/>
+      <path d="M36 62 Q43 52 50 56" fill="none" stroke="var(--warn)" stroke-width="2.2" stroke-linecap="round"/>
+      <text x="84" y="48" text-anchor="middle" fill="var(--text-2)" font-size="9.5" font-weight="600">${dockEsc(mat)}</text>
+      <path d="M150 28 C166 28, 174 20, 192 20" fill="none" stroke="var(--warn)" stroke-width="2" stroke-dasharray="4 3"/>
+      <path d="M150 40 C166 40, 174 36, 194 36" fill="none" stroke="var(--warn)" stroke-width="2"/>
+      <path d="M150 52 C166 52, 174 54, 190 54" fill="none" stroke="var(--warn)" stroke-width="2" stroke-dasharray="4 3"/>
+      <rect x="200" y="21" width="52" height="32" rx="6" fill="var(--warn-bg)" stroke="var(--warn)"/>
+      <text x="226" y="36" text-anchor="middle" fill="var(--warn)" font-size="11" font-weight="700">${dockEsc(fVal)}</text>
+      <text x="226" y="47" text-anchor="middle" fill="var(--text-3)" font-size="8">FAN</text>
+    </svg></div>`;
+  }
+
+  if (tipo === "temperatura") {
+    const tNoz = met.boquilla_temp_c != null ? `${Math.round(Number(met.boquilla_temp_c))}°C` : "—";
+    const tBed = met.cama_temp_c != null ? `${Math.round(Number(met.cama_temp_c))}°C` : "—";
+    const colT = est === "REVISAR" ? "var(--danger)" : "var(--warn)";
+    const bgT = est === "REVISAR" ? "var(--danger-bg)" : "var(--warn-bg)";
+    return `<div class="dock-viz"><svg viewBox="0 0 264 76" aria-hidden="true">
+      <rect x="16" y="14" width="110" height="48" rx="6" fill="${bgT}" stroke="${colT}" stroke-width="1.2"/>
+      <text x="71" y="33" text-anchor="middle" fill="var(--text-3)" font-size="8.5">${isEn ? "NOZZLE" : "BOQUILLA"}</text>
+      <text x="71" y="51" text-anchor="middle" fill="${colT}" font-size="15" font-weight="700">${dockEsc(tNoz)}</text>
+      <rect x="138" y="14" width="110" height="48" rx="6" fill="var(--panel-alt)" stroke="var(--border-strong)" stroke-width="1.2"/>
+      <text x="193" y="33" text-anchor="middle" fill="var(--text-3)" font-size="8.5">${isEn ? "BED" : "CAMA"}</text>
+      <text x="193" y="51" text-anchor="middle" fill="var(--text)" font-size="15" font-weight="700">${dockEsc(tBed)}</text>
+    </svg></div>`;
+  }
+
+  if (tipo === "perfil") {
+    const busy = DOCK_LAMINANDO;
+    const autoOn = Boolean(met.pipeline_activo);
+    const t1 = busy
+      ? (isEn ? "Slicing plate..." : "Laminando placa...")
+      : (autoOn
+          ? (isEn ? "Pre-flight ready on export/print" : "Listo al exportar o enviar")
+          : (isEn ? "Ready to check your G-code" : "Listo para revisar tu G-code"));
+    const t2 = busy
+      ? (isEn ? "Export/send or open .gcode after slicing." : "Exporta/envía o abre tu .gcode al terminar.")
+      : (autoOn
+          ? (isEn ? "Runs on export/send via Slicing pipeline, or open a .gcode." : "Se actualiza al exportar o enviar (Slicing pipeline), o abre un .gcode.")
+          : (isEn ? "Enable Slicing pipeline (export/send) or open a .gcode now." : "Activa Slicing pipeline (exportar/enviar) o abre un .gcode."));
+    return `<div class="dock-viz">
+      <div class="viz-hero-row">
+        <svg class="viz-hero-svg" viewBox="0 0 56 52" aria-hidden="true">
+          <rect x="6" y="43" width="44" height="4" rx="2" fill="var(--border-strong)"/>
+          <path d="M16 43 L20 26 H36 L40 43 Z" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="1.4"/>
+          <line x1="18" y1="35" x2="38" y2="35" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="3 2"/>
+          <path d="M23 5 H33 V13 L28 20 L23 13 Z" fill="${busy ? "var(--warn)" : "var(--accent)"}"/>
+          <circle cx="43" cy="14" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.3"/>
+          <path d="M40 14 L42.2 16.2 L46.2 11.8" fill="none" stroke="var(--ok)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div class="viz-hero-txt">
+          <div class="viz-hero-t1"><span class="live-dot${busy ? " busy" : ""}"></span>${dockEsc(t1)}</div>
+          <div class="viz-hero-t2">${dockEsc(t2)}</div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // Arco de flujo real (sin datos inventados: si falta pico o límite comparable, muestra resumen numérico honesto)
+  const pico = met.pico_mm3s != null ? Number(met.pico_mm3s) : null;
+  const lim = (met.limite_comparable !== false && met.limite_mm3s != null && Number(met.limite_mm3s) > 0) ? Number(met.limite_mm3s) : null;
+  const subCap = met.capas ? `${met.capas} ${isEn ? "layers" : "capas"}` : "—";
+  const subZ = met.z_max_mm != null ? `${Number(met.z_max_mm).toFixed(1)} mm` : "—";
+  if (pico == null || lim == null) {
+    return `<div class="dock-viz"><svg viewBox="0 0 264 64" aria-hidden="true">
+      <text x="16" y="24" fill="var(--text-3)" font-size="9">${isEn ? "OBSERVED PEAK FLOW" : "PICO DE FLUJO OBSERVADO"}</text>
+      <text x="16" y="47" fill="var(--text)" font-size="16" font-weight="700">${pico != null ? `${pico.toFixed(1)} mm³/s` : "—"}</text>
+      <text x="168" y="28" fill="var(--text)" font-size="11.5" font-weight="700">${dockEsc(subCap)}</text>
+      <text x="168" y="43" fill="var(--text-3)" font-size="9.5">${dockEsc(subZ)}</text>
+      <text x="168" y="56" fill="var(--text-3)" font-size="8.5">${isEn ? "No comparable cap" : "Sin tope comparable"}</text>
+    </svg></div>`;
+  }
+  const ratioRaw = pico / lim;
+  const ratio = Math.min(1, Math.max(0.05, ratioRaw));
+  const arcCol = ratioRaw > 1.0 ? "var(--danger)" : (ratioRaw >= 0.85 ? "var(--warn)" : "var(--ok)");
+  const r = 46, cx = 86, cy = 62;
+  const ang = Math.PI * (1 - ratio);
+  const ex = cx + r * Math.cos(ang);
+  const ey = cy - r * Math.sin(ang);
+  const pctTxt = `${Math.round(ratioRaw * 100)}%`;
+  const mgn = met.margen_pct != null ? `${met.margen_pct >= 0 ? "+" : ""}${Math.round(Number(met.margen_pct))}%` : pctTxt;
+  const mgnLbl = met.margen_pct != null ? (isEn ? "Margin" : "Margen") : (isEn ? "Of limit" : "Del límite");
+  return `<div class="dock-viz"><svg viewBox="0 0 264 76" aria-hidden="true">
+    <path d="M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}" fill="none" stroke="var(--border)" stroke-width="8.5" stroke-linecap="round"/>
+    <path d="M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${arcCol}" stroke-width="8.5" stroke-linecap="round"/>
+    <text x="${cx}" y="50" text-anchor="middle" fill="var(--text)" font-size="16" font-weight="700">${pico.toFixed(1)}</text>
+    <text x="${cx}" y="63" text-anchor="middle" fill="var(--text-3)" font-size="9">${`${isEn ? "of" : "de"} ${lim.toFixed(1)} mm³/s`}</text>
+    <text x="168" y="27" fill="${arcCol}" font-size="15.5" font-weight="700">${dockEsc(mgn)}</text>
+    <text x="168" y="39" fill="var(--text-3)" font-size="9">${dockEsc(mgnLbl)}</text>
+    <text x="168" y="56" fill="var(--text)" font-size="11.5" font-weight="700">${dockEsc(subCap)}</text>
+    <text x="168" y="67" fill="var(--text-3)" font-size="9">${dockEsc(subZ)}</text>
+  </svg></div>`;
+}
+
+function renderDockMetricsGrid(tarj, ctx, isEn) {
+  const met = tarj.metricas || {};
+  const est = tarj.estado || "LISTO";
+  const bDiam = met.boquilla_diametro_mm != null ? `${Number(met.boquilla_diametro_mm).toFixed(1)} mm` : "—";
+  const bTipo = fmtBoquillaCorta(met.boquilla_material, isEn);
+  const capaTxt = met.altura_capa_mm != null ? `${Number(met.altura_capa_mm).toFixed(2)} mm` : "—";
+  const limComp = (met.limite_comparable !== false && met.limite_mm3s != null && Number(met.limite_mm3s) > 0) ? Number(met.limite_mm3s) : null;
+  const limTxt = limComp != null ? `${limComp.toFixed(1)} mm³/s` : (isEn ? "Not set" : "Sin tope");
+  const tNoz = met.boquilla_temp_c != null ? `${Math.round(Number(met.boquilla_temp_c))}°` : "—";
+  const tBed = met.cama_temp_c != null ? `${Math.round(Number(met.cama_temp_c))}°` : "—";
+  const tempsTxt = (tNoz !== "—" || tBed !== "—") ? `${tNoz} / ${tBed} C` : "—";
+
+  if (est === "PERFIL") {
+    return `<div class="dock-grid">
+      <div class="m-cell"><div class="m-lbl">${isEn ? "Nozzle" : "Boquilla"}</div><div class="m-val">${dockEsc(`${bDiam} · ${bTipo}`)}</div></div>
+      <div class="m-cell"><div class="m-lbl">${isEn ? "Layer height" : "Altura capa"}</div><div class="m-val">${dockEsc(capaTxt)}</div></div>
+      <div class="m-cell"><div class="m-lbl">${isEn ? "Flow cap" : "Techo flujo"}</div><div class="m-val">${dockEsc(limTxt)}</div></div>
+      <div class="m-cell"><div class="m-lbl">${isEn ? "Nozzle / Bed" : "Boquilla / Cama"}</div><div class="m-val">${dockEsc(tempsTxt)}</div></div>
+    </div>`;
+  }
+
+  const picoNum = met.pico_mm3s != null ? Number(met.pico_mm3s) : null;
+  const picoVal = picoNum != null
+    ? `${picoNum.toFixed(1)}${limComp != null ? ` / ${limComp.toFixed(0)}` : ""} mm³/s`
+    : limTxt;
+  const hCapas = (met.z_max_mm != null || met.capas != null)
+    ? `${met.z_max_mm != null ? `${Number(met.z_max_mm).toFixed(1)} mm` : "—"}${met.capas ? ` · ${met.capas}c` : ""}`
+    : capaTxt;
+  const durTxt = fmtDurCorto(met.duracion_planeada_s);
+  const tieneFan = met.fan_max_pct != null;
+  const cuartoLbl = tieneFan
+    ? (isEn ? "Time · Fan" : "Tiempo · Fan")
+    : (met.secuencia ? (isEn ? "Time · Mode" : "Tiempo · Modo") : (isEn ? "Est. time" : "Tiempo est."));
+  const cuartoVal = tieneFan
+    ? `${durTxt} · ${Math.round(Number(met.fan_max_pct))}%`
+    : (met.secuencia ? `${durTxt} · ${met.secuencia === "by object" ? (isEn ? "By object" : "Por objeto") : (isEn ? "By layer" : "Por capa")}` : durTxt);
+  let picoCls = "";
+  if (picoNum != null && limComp != null) {
+    const rr = picoNum / limComp;
+    picoCls = rr > 1.0 ? "danger" : (rr >= 0.85 ? "warn" : "ok");
+  }
+
+  return `<div class="dock-grid">
+    <div class="m-cell"><div class="m-lbl">${isEn ? "Peak flow" : "Pico flujo"}</div><div class="m-val ${picoCls}">${dockEsc(picoVal)}</div></div>
+    <div class="m-cell"><div class="m-lbl">${isEn ? "Height · Layers" : "Altura · Capas"}</div><div class="m-val">${dockEsc(hCapas)}</div></div>
+    <div class="m-cell"><div class="m-lbl">${isEn ? "Nozzle / Bed" : "Boquilla / Cama"}</div><div class="m-val">${dockEsc(tempsTxt)}</div></div>
+    <div class="m-cell"><div class="m-lbl">${dockEsc(cuartoLbl)}</div><div class="m-val">${dockEsc(cuartoVal)}</div></div>
+  </div>`;
+}
+
+function renderDock() {
+  const isEn = dockState.lang === "en";
+  const d = DOCK_DATOS || {};
+  const ctx = d.contexto || {};
+  const geom = d.geometria_trayectorias || {};
+  const tarj = d.resumen_tarjetita || { version: d.version || "0.4.0", estado: "LISTO", dibujo_tipo: "listo", hallazgos: [], metricas: {} };
+  const est = tarj.estado || "LISTO";
+  const met = tarj.metricas || {};
+
+  let pillCls = "ok", pillTxt = isEn ? "Ready" : "Listo";
+  if (DOCK_LAMINANDO) { pillCls = "info"; pillTxt = isEn ? "Slicing..." : "Laminando..."; }
+  else if (est === "REVISAR") { pillCls = "danger"; pillTxt = isEn ? "Review" : "Revisar"; }
+  else if (est === "AVISO") { pillCls = "warn"; pillTxt = isEn ? "Check" : "Aviso"; }
+  else if (est === "PERFIL") { pillCls = "info"; pillTxt = isEn ? "Profile" : "Perfil"; }
+
+  const diff = tarj.diff_anterior;
+  const diffHtml = (diff && diff.disponible)
+    ? `<div class="dock-diff">${dockEsc(isEn ? (diff.texto_en || diff.texto_es) : diff.texto_es)}</div>`
+    : "";
+
+  const colores = (met.colores_filamento && met.colores_filamento.length ? met.colores_filamento : (ctx.colores_filamento || [])).slice(0, 8);
+  const swHtml = colores.length
+    ? `<div class="swatches">${colores.map(c => `<span class="swatch" style="background:${dockEsc(c)}"></span>`).join("")}</div>`
+    : "";
+
+  const hallazgos = tarj.hallazgos || [];
+  let listHtml = "";
+  if (hallazgos.length) {
+    listHtml = hallazgos.map(h => {
+      const sevCls = h.severidad === "ROJO" ? "danger" : "warn";
+      const icoSvg = DOCK_IC[h.icono] || DOCK_IC.warn;
+      const tit = isEn ? (h.titulo_en || h.titulo_es) : h.titulo_es;
+      const acc = isEn ? (h.accion_en || h.accion_es) : h.accion_es;
+      return `<div class="dock-item ${sevCls}">
+        <div class="dock-ico ${sevCls}">${icoSvg}</div>
+        <div class="dock-txt">
+          <div class="dock-t1">${dockEsc(tit)}</div>
+          <div class="dock-t2">${dockEsc(acc)}</div>
+        </div>
+      </div>`;
+    }).join("");
+  } else if (est === "PERFIL") {
+    listHtml = `<div class="dock-item info">
+      <div class="dock-ico accent">${DOCK_IC.layers}</div>
+      <div class="dock-txt">
+        <div class="dock-t1">${dockEsc(ctx.impresora || "OrcaSlicer")}</div>
+        <div class="dock-t2">${dockEsc(ctx.material || (isEn ? "Active profile" : "Perfil activo"))}</div>
+        ${swHtml}
+      </div>
+    </div>`;
+  } else {
+    const revPartsEs = [];
+    const revPartsEn = [];
+    if (met.pico_mm3s != null && met.limite_comparable !== false && met.limite_mm3s != null) {
+      revPartsEs.push("flujo"); revPartsEn.push("flow");
+    }
+    if (met.boquilla_temp_c != null || met.cama_temp_c != null) {
+      revPartsEs.push("temperaturas"); revPartsEn.push("temps");
+    }
+    if (met.evaluado_traslados) {
+      revPartsEs.push("traslados por objeto"); revPartsEn.push("by-object travels");
+    }
+    const subOkEs = revPartsEs.length ? `Revisado: ${revPartsEs.join(", ")}` : "Sin hallazgos en los parámetros leídos";
+    const subOkEn = revPartsEn.length ? `Checked: ${revPartsEn.join(", ")}` : "No findings in parsed settings";
+    listHtml = `<div class="dock-item ok">
+      <div class="dock-ico ok">${DOCK_IC.ok}</div>
+      <div class="dock-txt">
+        <div class="dock-t1">${isEn ? "No conflicts in checked items" : "Sin conflictos en lo revisado"}</div>
+        <div class="dock-t2">${dockEsc(isEn ? subOkEn : subOkEs)}</div>
+      </div>
+    </div>`;
+  }
+
+  const gridHtml = renderDockMetricsGrid(tarj, ctx, isEn);
+
+  let middleHtml = "";
+  if (est === "PERFIL") {
+    middleHtml = `<div class="dock-caps">
+      <div class="caps-hd">${isEn ? "Inside full diagnostics" : "Qué revisa antes de imprimir"}</div>
+      <div class="cap-row"><span class="cap-dot"></span><span><strong>${isEn ? "By-object collisions" : "Choques y trayectorias"}</strong> · ${isEn ? "X-Z & Layer 1 map" : "Alzado X-Z y Capa 1"}</span></div>
+      <div class="cap-row"><span class="cap-dot"></span><span><strong>${isEn ? "Real flow curve" : "Curva de flujo real"}</strong> · ${isEn ? "Peak vs. profile cap" : "Pico vs. techo por capa"}</span></div>
+      <div class="cap-row"><span class="cap-dot"></span><span><strong>${isEn ? "Z-height & CSV audit" : "Altura Z, PDF y CSV"}</strong> · ${isEn ? "Exact Orca setting path" : "Ruta exacta en OrcaSlicer"}</span></div>
+    </div>`;
+  } else {
+    const teaserTxt = est === "LISTO"
+      ? (isEn
+          ? "<strong>Inside details:</strong> layer-by-layer flow & time chart, Z-height inspector, 1-page PDF sheet & CSV audit."
+          : "<strong>Dentro de detalles:</strong> gráfica de flujo y tiempo por capa, inspector Altura Z, hoja PDF y auditoría CSV.")
+      : (isEn
+          ? "<strong>Inside details:</strong> exact OrcaSlicer setting path, X-Z / X-Y geometry map & layer-by-layer flow chart."
+          : "<strong>Dentro de detalles:</strong> ruta exacta en OrcaSlicer, mapa X-Z / X-Y y curva de flujo capa por capa.");
+    middleHtml = `<div class="dock-teaser">${teaserTxt}</div>`;
+  }
+
+  const extraParts = [];
+  if (tarj.hallazgos_extra_count > 0) {
+    extraParts.push(`+${tarj.hallazgos_extra_count} ${isEn ? "more" : "adicionales"}`);
+  }
+  if (tarj.datos_pendientes_count > 0) {
+    extraParts.push(`${tarj.datos_pendientes_count} ${isEn ? "not set" : "sin declarar"}`);
+  }
+  const origRaw = String(met.origen || "G-CODE").toUpperCase();
+  const origTxt = isEn ? (origRaw === "DECLARADO" ? "DECLARED" : (origRaw === "MEDIDO" ? "MEASURED" : origRaw)) : origRaw;
+  const extraHtml = extraParts.length
+    ? `<div class="dock-extra"><span>${dockEsc(extraParts.join(" · "))}</span><span>${dockEsc(origTxt)}</span></div>`
+    : "";
+
+  const btnMainTxt = est === "PERFIL"
+    ? (isEn ? "Open full diagnostics →" : "Ver detalles completos →")
+    : (isEn ? "View chart & details →" : "Ver gráfica y detalles →");
+  const btnCls = est === "LISTO" ? "btn-main subtle" : "btn-main";
+  const capasTxt = met.capas ? `${met.capas} ${isEn ? "layers" : "capas"} · ${origTxt}` : "3DREPLIX®";
+
+  const btnsHtml = est === "PERFIL"
+    ? `<button type="button" class="btn-main" onclick="dockAbrirDetalles()">${dockEsc(btnMainTxt)}</button>
+       <div class="dock-btns-3">
+         <button type="button" class="btn-z" onclick="dockAbrirGcode()">${isEn ? "Open G-code" : "Abrir G-code"}</button>
+         <button type="button" class="btn-z" onclick="dockAbrirDetalles('altura')">
+           <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="12" y1="3" x2="12" y2="21"/><polyline points="8 7 12 3 16 7"/><polyline points="8 17 12 21 16 17"/></svg>
+           ${isEn ? "Z height" : "Altura Z"}
+         </button>
+       </div>`
+    : `<div class="dock-btns">
+         <button type="button" class="btn-z" onclick="dockAbrirDetalles('altura')">
+           <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="12" y1="3" x2="12" y2="21"/><polyline points="8 7 12 3 16 7"/><polyline points="8 17 12 21 16 17"/></svg>
+           ${isEn ? "Z height" : "Altura Z"}
+         </button>
+         <button type="button" class="${btnCls}" onclick="dockAbrirDetalles()">${dockEsc(btnMainTxt)}</button>
+       </div>`;
+
+  const noticeHtml = DOCK_AVISO ? `<div class="dock-notice">${dockEsc(DOCK_AVISO)}</div>` : "";
+
+  document.getElementById("dock-root").innerHTML = `
+    <div class="dock-head">
+      <div class="dock-brand">
+        ${DOCK_LOGO_SVG}
+        <span class="dock-name">Replix <span>Check</span></span>
+        <span class="dock-ver">v${dockEsc(tarj.version || "0.4.0")}</span>
+      </div>
+      <div class="head-right">
+        <span class="pill ${pillCls}">${dockEsc(pillTxt)}</span>
+        <button type="button" class="mini-btn" onclick="dockToggleLang()" title="ES / EN">${isEn ? "ES" : "EN"}</button>
+        <button type="button" class="mini-btn" onclick="dockToggleTema()" title="${isEn ? "Theme" : "Tema"}">${dockState.modo === "dark" ? "☀" : "☾"}</button>
+      </div>
+    </div>
+    ${noticeHtml}
+    ${diffHtml}
+    ${renderDockViz(tarj, geom, ctx)}
+    <div class="dock-list">${listHtml}</div>
+    ${gridHtml}
+    ${middleHtml}
+    ${extraHtml}
+    <div class="dock-foot">
+      ${btnsHtml}
+      <div class="dock-subfoot">
+        <span>${isEn ? "Local · Read-only" : "Local · Solo lectura"}</span>
+        <span>${dockEsc(capasTxt)}</span>
+      </div>
+    </div>
+  `;
+}
+
+if (window.orca && typeof window.orca.onMessage === "function") {
+  window.orca.onMessage(msg => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "datos" && msg.datos) {
+      DOCK_DATOS = msg.datos;
+      if (msg.version != null) DOCK_VERSION = Number(msg.version) || DOCK_VERSION;
+      DOCK_LAMINANDO = Boolean(msg.laminando);
+      DOCK_AVISO = "";
+      renderDock();
+    } else if (msg.type === "laminando") {
+      DOCK_LAMINANDO = Boolean(msg.laminando);
+      renderDock();
+    } else if (msg.type === "estado" && msg.texto) {
+      DOCK_AVISO = String(msg.texto);
+      renderDock();
+    }
+  });
+}
+renderDock();
+dockPost({ cmd: "dock_ready" });
+setInterval(() => {
+  dockPost({ cmd: "dock_sync", version: DOCK_VERSION, laminando: DOCK_LAMINANDO });
+}, 1500);
+</script>
+</body>
+</html>
+"""
+
+# ==========================================================================
 # MÓDULO: replix_check/plugin_orca.py
 # ==========================================================================
 
 import base64
-import queue
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -9782,6 +12259,80 @@ def _formatear_duracion_corta(seg: float | None) -> str:
     if m > 0:
         return f"{m}m {s}s"
     return f"{s}s"
+
+
+def _stem_archivo(nombre: Any) -> str:
+    s = str(nombre or "").strip().lower()
+    if s.endswith(".gz"):
+        s = s[:-3]
+    for ext in (".gcode", ".gco", ".bgcode"):
+        if s.endswith(ext):
+            s = s[: -len(ext)]
+            break
+    return s
+
+
+def calcular_diff_laminados(
+    prev_res: dict[str, Any] | None,
+    nuevo_res: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Compara en RAM dos laminados comparables de la misma sesión (cero escritura a disco)."""
+    if not prev_res or not nuevo_res:
+        return None
+    ctx_p = prev_res.get("contexto") or {}
+    ctx_n = nuevo_res.get("contexto") or {}
+    if ctx_p.get("solo_perfil") or ctx_n.get("solo_perfil"):
+        return None
+    sha_p, sha_n = ctx_p.get("sha256_16"), ctx_n.get("sha256_16")
+    if not sha_p or not sha_n or sha_p == sha_n:
+        return None
+    if not ctx_p.get("total_capas") or not ctx_n.get("total_capas"):
+        return None
+
+    gp = prev_res.get("geometria_trayectorias") or {}
+    gn = nuevo_res.get("geometria_trayectorias") or {}
+    if gp.get("cobertura_parcial") or gn.get("cobertura_parcial"):
+        return None
+
+    stem_p = _stem_archivo(ctx_p.get("archivo_gcode"))
+    stem_n = _stem_archivo(ctx_n.get("archivo_gcode"))
+    mismo_nombre = bool(stem_p and stem_n and stem_p == stem_n)
+    if not mismo_nombre:
+        return None
+
+    cruces_p = int(gp.get("total_cruces") if gp.get("total_cruces") is not None else len(gp.get("cruces") or []))
+    cruces_n = int(gn.get("total_cruces") if gn.get("total_cruces") is not None else len(gn.get("cruces") or []))
+    pico_p = (prev_res.get("grafica_flujo_capas") or {}).get("pico_max_mm3s")
+    pico_n = (nuevo_res.get("grafica_flujo_capas") or {}).get("pico_max_mm3s")
+    dur_p = ctx_p.get("duracion_planeada_s")
+    dur_n = ctx_n.get("duracion_planeada_s")
+
+    partes_es: list[str] = []
+    partes_en: list[str] = []
+    if cruces_p != cruces_n:
+        partes_es.append(f"{cruces_p}→{cruces_n} cruces")
+        partes_en.append(f"{cruces_p}→{cruces_n} crossings")
+    if pico_p is not None and pico_n is not None and abs(float(pico_n) - float(pico_p)) >= 0.3:
+        dp = round(float(pico_n) - float(pico_p), 1)
+        sig = "+" if dp > 0 else ""
+        partes_es.append(f"pico {sig}{dp:.1f} mm³/s")
+        partes_en.append(f"peak {sig}{dp:.1f} mm³/s")
+    if dur_p and dur_n and abs(float(dur_n) - float(dur_p)) >= 60.0:
+        dm = int(round((float(dur_n) - float(dur_p)) / 60.0))
+        sig = "+" if dm > 0 else ""
+        partes_es.append(f"{sig}{dm} min")
+        partes_en.append(f"{sig}{dm} min")
+
+    if not partes_es:
+        return None
+    return {
+        "disponible": True,
+        "cruces_antes": cruces_p,
+        "cruces_ahora": cruces_n,
+        "pico_delta_mm3s": round(float(pico_n) - float(pico_p), 2) if (pico_p is not None and pico_n is not None) else None,
+        "texto_es": "vs. anterior: " + " · ".join(partes_es[:2]),
+        "texto_en": "vs. previous: " + " · ".join(partes_en[:2]),
+    }
 
 
 class _EstadoCompartido:
@@ -9840,7 +12391,11 @@ class _EstadoCompartido:
             sha_nuevo = (analisis.get("meta") or {}).get("sha256_16")
             if sha_prev is None or sha_nuevo is None or sha_prev != sha_nuevo:
                 self.ultima_telemetria = None
+            res_anterior = self.ultimo_resultado
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
+            diff_ant = calcular_diff_laminados(res_anterior, res)
+            if diff_ant is not None and isinstance(res.get("resumen_tarjetita"), dict):
+                res["resumen_tarjetita"]["diff_anterior"] = diff_ant
             self.ultimo_analisis = analisis
             self.ultimo_hardware = hw
             self.ultimo_resultado = res
@@ -9894,6 +12449,400 @@ class _EstadoCompartido:
 
 
 _ESTADO = _EstadoCompartido()
+
+
+class _GestorDockOrca:
+    """Coordina el panel rápido acoplable (296 px), la ventana de detalles y las notificaciones 3D."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.panel_dock: Any = None
+        self.ventana_detalles: Any = None
+        self.cerrado_por_usuario: bool = False
+        self.ultima_notif_clave: tuple[str, str, str] | None = None
+        self.foco_pendiente: str | None = None
+        self.laminando: bool = False
+        self.generacion_laminado: int = 0
+        self.generacion_analizada: int = -1
+        self.pendiente_publicar_ui: bool = False
+        self.sha_ultimo_slice: str = ""
+        self.hw_vivo_cache: dict[str, Any] = {}
+        self.aviso_estado_dock: str | None = None
+
+    def reiniciar(self) -> None:
+        with self._lock:
+            self.panel_dock = None
+            self.ventana_detalles = None
+            self.cerrado_por_usuario = False
+            self.ultima_notif_clave = None
+            self.foco_pendiente = None
+            self.laminando = False
+            self.generacion_laminado = 0
+            self.generacion_analizada = -1
+            self.pendiente_publicar_ui = False
+            self.sha_ultimo_slice = ""
+            self.hw_vivo_cache = {}
+            self.aviso_estado_dock = None
+
+    def actualizar_hw_vivo(self, preset: dict[str, Any]) -> None:
+        if not preset or not (preset.get("ajustes") or preset.get("nombre_impresora")):
+            return
+        try:
+            _, hw = construir_analisis_desde_preset(preset)
+            with self._lock:
+                self.hw_vivo_cache = dict(hw)
+        except Exception:
+            pass
+
+    def obtener_hw_vivo_cache(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self.hw_vivo_cache)
+
+    def marcar_slice_analizado(self, sha16: str = "", generacion: int | None = None) -> bool:
+        with self._lock:
+            if generacion is not None and generacion != self.generacion_laminado:
+                return False
+            self.generacion_analizada = self.generacion_laminado
+            self.pendiente_publicar_ui = True
+            self.aviso_estado_dock = None
+            if sha16:
+                self.sha_ultimo_slice = sha16
+            return True
+
+    def cerrar_todo(self) -> None:
+        with self._lock:
+            p_dock = self.panel_dock
+            w_det = self.ventana_detalles
+            self.panel_dock = None
+            self.ventana_detalles = None
+        for obj in (p_dock, w_det):
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+    def _ui_de(self, host_orca: Any | None) -> Any:
+        modulo = host_orca if host_orca is not None else orca
+        host = getattr(modulo, "host", None)
+        return getattr(host, "ui", None)
+
+    def soporta_dock(self, host_orca: Any | None = None) -> bool:
+        ui = self._ui_de(host_orca)
+        return callable(getattr(ui, "create_dock_panel", None))
+
+    def dock_abierto(self) -> bool:
+        with self._lock:
+            p = self.panel_dock
+        if p is None:
+            return False
+        try:
+            return bool(p.is_open())
+        except Exception:
+            return False
+
+    def abrir_dock(self, host_orca: Any | None = None, forzar: bool = True) -> bool:
+        ui = self._ui_de(host_orca)
+        if ui is None:
+            return False
+        create_dock = getattr(ui, "create_dock_panel", None)
+        if not callable(create_dock):
+            return self.abrir_ventana_detalles(host_orca)
+
+        res, ver, fuente = _ESTADO.obtener_actual()
+        if res is None:
+            preset = leer_preset_vivo_orca(host_orca)
+            if preset:
+                self.actualizar_hw_vivo(preset)
+                res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            else:
+                an_v, hw_v = construir_analisis_desde_preset({})
+                res = diagnosticar(an_v, hardware=hw_v)
+                ver, fuente = 0, "Perfil en espera"
+
+        with self._lock:
+            if not forzar and self.cerrado_por_usuario:
+                return False
+            p_prev = self.panel_dock
+
+        if p_prev is not None:
+            try:
+                if p_prev.is_open():
+                    if hasattr(p_prev, "show"):
+                        p_prev.show()
+                    p_prev.post({"type": "datos", "datos": res, "version": ver, "fuente": fuente})
+                    return True
+            except Exception:
+                pass
+
+        html_dock = generar_html_dock(res, tema_inicial="dark", idioma_inicial="es")
+
+        def _al_mensaje_dock(data: Any) -> None:
+            resp = manejar_mensaje_ui(_normalizar_mensaje_ui(data), host_orca=host_orca)
+            with self._lock:
+                panel_act = self.panel_dock
+            if resp is not None and panel_act is not None:
+                try:
+                    if panel_act.is_open():
+                        panel_act.post(resp)
+                except Exception:
+                    pass
+
+        def _al_cerrar_dock() -> None:
+            with self._lock:
+                self.panel_dock = None
+                self.cerrado_por_usuario = True
+
+        try:
+            panel = create_dock(
+                title=PLUGIN_NAME,
+                html=html_dock,
+                width=310,
+                height=470,
+                dock="right",
+                on_message=_al_mensaje_dock,
+                on_close=_al_cerrar_dock,
+            )
+            with self._lock:
+                self.panel_dock = panel
+                self.cerrado_por_usuario = False
+            return True
+        except Exception:
+            return False
+
+    def abrir_ventana_detalles(self, host_orca: Any | None = None, foco: str | None = None) -> bool:
+        ui = self._ui_de(host_orca)
+        create_win = getattr(ui, "create_window", None)
+        if not callable(create_win):
+            return False
+
+        res, ver, fuente = _ESTADO.obtener_actual()
+        if res is None:
+            preset = leer_preset_vivo_orca(host_orca)
+            if preset:
+                self.actualizar_hw_vivo(preset)
+                res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            else:
+                an_v, hw_v = construir_analisis_desde_preset({})
+                res = diagnosticar(an_v, hardware=hw_v)
+                ver, fuente = 0, "Perfil en espera"
+
+        with self._lock:
+            self.foco_pendiente = foco
+            win_prev = self.ventana_detalles
+
+        if win_prev is not None:
+            try:
+                if win_prev.is_open():
+                    if hasattr(win_prev, "show"):
+                        win_prev.show()
+                    win_prev.post({"type": "datos", "datos": res, "version": ver, "fuente": fuente, "foco": foco})
+                    return True
+            except Exception:
+                pass
+
+        html_full = generar_reporte_html(res, tema_inicial="macos27-dark")
+
+        def _al_mensaje_win(data: Any) -> None:
+            msg_norm = _normalizar_mensaje_ui(data)
+            resp = manejar_mensaje_ui(msg_norm, host_orca=host_orca)
+            if resp is not None and msg_norm.get("cmd") == "init":
+                with self._lock:
+                    fp = self.foco_pendiente
+                    self.foco_pendiente = None
+                if fp:
+                    resp = dict(resp, foco=fp)
+            with self._lock:
+                w_act = self.ventana_detalles
+            if resp is not None and w_act is not None:
+                try:
+                    if w_act.is_open():
+                        w_act.post(resp)
+                except Exception:
+                    pass
+
+        def _al_cerrar_win() -> None:
+            with self._lock:
+                self.ventana_detalles = None
+
+        try:
+            win = create_win(
+                title=f"{PLUGIN_NAME} v{PLUGIN_VERSION}",
+                html=html_full,
+                width=1220,
+                height=760,
+                on_message=_al_mensaje_win,
+                on_close=_al_cerrar_win,
+            )
+            with self._lock:
+                self.ventana_detalles = win
+            return True
+        except Exception:
+            return False
+
+    def _invalidar_a_perfil(self, host_orca: Any | None, aviso: str | None = None) -> None:
+        """Limpia SIEMPRE el laminado previo al cambiar placa/proyecto o cancelar (incluso sin preset disponible)."""
+        with self._lock:
+            self.generacion_laminado += 1
+            self.pendiente_publicar_ui = False
+        try:
+            preset = leer_preset_vivo_orca(host_orca)
+        except Exception:
+            preset = {}
+        if preset:
+            self.actualizar_hw_vivo(preset)
+        res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset or {})
+        self._postear_en_paneles({"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": False})
+        if aviso:
+            self._postear_en_paneles({"type": "estado", "texto": aviso})
+
+    def registrar_evento_ciclo(self, host_orca: Any | None, event: Any, ctx: Any) -> None:
+        """Escucha eventos oficiales de OrcaSlicer 2.5+ respetando separación estricta worker vs. hilo UI.
+
+        - `SliceStarted` y `GCodeExportFinished` llegan en el hilo de laminado: nunca tocan la UI.
+          El análisis pesado ocurre en el worker thread (`psGCodePostProcess` o `GCodeExportFinished`).
+        - `SlicingJobComplete`, `PresetSelected`, `ProjectOpened`, `NewProject`, `PlateSelected` llegan
+          en el hilo UI: publican una sola vez en paneles/notificación o invalidan resultados viejos.
+        """
+        nombre = str(getattr(event, "name", event) or "")
+        code_raw = getattr(ctx, "code", "Ok")
+        code = str(getattr(code_raw, "name", code_raw) or "Ok")
+        msg = str(getattr(ctx, "msg", "") or "").strip()
+
+        if nombre == "SliceStarted":
+            with self._lock:
+                self.generacion_laminado += 1
+                self.laminando = True
+                self.pendiente_publicar_ui = False
+                self.aviso_estado_dock = None
+            return
+
+        if nombre == "GCodeExportFinished":
+            # Modo 100 % Low risk (0 popups): no abrimos rutas fuera de psGCodePostProcess.
+            # Sólo avisamos si el usuario exportó .bgcode binario no compatible.
+            if code == "Ok" and msg and msg.lower().endswith(".bgcode"):
+                with self._lock:
+                    self.aviso_estado_dock = "Formato .bgcode binario no compatible; exporta G-code ASCII."
+            return
+
+        if nombre == "SlicingJobComplete":
+            # Hilo UI: único punto de publicación en dock/ventana/notificación
+            with self._lock:
+                self.laminando = False
+                debe_publicar = self.pendiente_publicar_ui
+                self.pendiente_publicar_ui = False
+                gen_ok = self.generacion_analizada == self.generacion_laminado
+                aviso_err = self.aviso_estado_dock
+                self.aviso_estado_dock = None
+
+            if code != "Ok":
+                msg_c = "Laminado con error; reporte anterior descartado." if code == "Error" else "Laminado cancelado."
+                self._invalidar_a_perfil(host_orca, aviso=msg_c)
+                return
+
+            if debe_publicar and gen_ok:
+                res_act, ver_act, fuente_act = _ESTADO.obtener_actual()
+                if res_act is not None:
+                    self.notificar_nuevo_laminado(host_orca, res_act, ver_act, fuente_act)
+                return
+
+            # Si el usuario laminó pero psGCodePostProcess aún no corrió (corre al exportar/enviar),
+            # invalidar el reporte de la pieza anterior para jamás mostrar un «Listo» viejo.
+            msg_def = aviso_err or "Laminado nuevo: exporta/envía con Slicing pipeline o abre el .gcode."
+            self._invalidar_a_perfil(host_orca, aviso=msg_def)
+            return
+
+        if nombre in ("PresetSelected", "ProjectOpened", "NewProject", "PlateSelected"):
+            self._invalidar_a_perfil(host_orca)
+
+    def _postear_en_paneles(self, payload: dict[str, Any]) -> bool:
+        dock_vivo = False
+        with self._lock:
+            p_dock = self.panel_dock
+            w_det = self.ventana_detalles
+        if p_dock is not None:
+            try:
+                if p_dock.is_open():
+                    p_dock.post(payload)
+                    dock_vivo = True
+            except Exception:
+                pass
+        if w_det is not None:
+            try:
+                if w_det.is_open():
+                    w_det.post(payload)
+            except Exception:
+                pass
+        return dock_vivo
+
+    def notificar_nuevo_laminado(
+        self,
+        host_orca: Any | None,
+        res: dict[str, Any],
+        ver: int,
+        fuente: str,
+    ) -> bool:
+        """Actualiza paneles abiertos y lanza 1 sola notificación discreta si hay conflicto nuevo (hilo UI)."""
+        payload = {"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": False}
+        dock_vivo = self._postear_en_paneles(payload)
+
+        if dock_vivo:
+            return False
+
+        tarj = res.get("resumen_tarjetita") or {}
+        estado = str(tarj.get("estado") or "LISTO")
+        if estado not in ("REVISAR", "AVISO"):
+            return False
+
+        hallazgos = tarj.get("hallazgos") or []
+        prim = hallazgos[0] if hallazgos else {}
+        sha16 = str((res.get("contexto") or {}).get("sha256_16") or "")
+        clave = (sha16, estado, str(prim.get("codigo") or ""))
+        with self._lock:
+            if self.ultima_notif_clave == clave:
+                return False
+
+        ui = self._ui_de(host_orca)
+        push_fn = getattr(ui, "push_notification", None)
+        if not callable(push_fn):
+            return False
+
+        tit = str(prim.get("titulo_es") or (res.get("cuello_botella") or {}).get("titulo") or "Revisa tu laminado")
+        z_mm = prim.get("z_mm")
+        z_txt = f" (Z {float(z_mm):.1f} mm)" if z_mm is not None else ""
+        texto = f"Replix Check: {tit}{z_txt}."
+
+        def _al_clic_notif() -> bool:
+            self.abrir_dock(host_orca, forzar=True)
+            return True
+
+        lvl_enum = getattr(ui, "NotificationLevel", None)
+        if estado == "AVISO":
+            lvl = getattr(lvl_enum, "WarningNotificationLevel", 1)
+        else:
+            lvl = getattr(lvl_enum, "SeriousWarningNotificationLevel", 2)
+
+        enviada = False
+        try:
+            # Firma oficial OrcaSlicer (`PluginHostUi.cpp`): push_notification(level, text, hyper_text=..., on_click=...)
+            push_fn(lvl, texto, hyper_text="Abrir Replix Check", on_click=_al_clic_notif)
+            enviada = True
+        except TypeError:
+            try:
+                push_fn(lvl, texto, "Abrir Replix Check", _al_clic_notif)
+                enviada = True
+            except Exception:
+                enviada = False
+        except Exception:
+            enviada = False
+
+        if enviada:
+            with self._lock:
+                self.ultima_notif_clave = clave
+        return enviada
+
+
+_DOCK = _GestorDockOrca()
 
 
 def _normalizar_valor_cfg(val: Any) -> str:
@@ -10121,31 +13070,73 @@ def construir_analisis_desde_preset(preset_info: dict[str, Any]) -> tuple[dict[s
     return analisis, hardware
 
 
+def _normalizar_mensaje_ui(data: Any) -> dict[str, Any]:
+    """Normaliza mensajes del WebView aceptando dict, JSON str o bytes (compatibilidad Pages/Dock)."""
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, (str, bytes)):
+        try:
+            parsed = json.loads(data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
 def manejar_mensaje_ui(
     mensaje: dict[str, Any],
     host_orca: Any | None = None,
 ) -> dict[str, Any] | None:
     """Procesa mensajes del WebView (pestaña o ventana) con 0 permisos de disco."""
-    cmd = str((mensaje or {}).get("cmd") or "").strip()
+    mensaje = _normalizar_mensaje_ui(mensaje)
+    cmd = str(mensaje.get("cmd") or "").strip()
 
-    if cmd == "init":
+    if cmd in ("init", "dock_ready"):
         res, ver, fuente = _ESTADO.obtener_actual()
         if res is None:
             preset = leer_preset_vivo_orca(host_orca)
-            res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
-        return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+            if preset:
+                _DOCK.actualizar_hw_vivo(preset)
+                res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            else:
+                an_v, hw_v = construir_analisis_desde_preset({})
+                res = diagnosticar(an_v, hardware=hw_v)
+                ver, fuente = 0, "Perfil en espera"
+        return {"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": _DOCK.laminando}
 
-    if cmd == "sync":
+    if cmd == "abrir_dock":
+        _DOCK.abrir_dock(host_orca, forzar=True)
+        return None
+
+    if cmd == "ver_detalles":
+        foco = str(mensaje.get("foco") or "").strip() or None
+        _DOCK.abrir_ventana_detalles(host_orca, foco=foco)
+        return None
+
+    if cmd in ("sync", "dock_sync"):
         ver_cli = int(mensaje.get("version") or 0)
         res, ver, fuente = _ESTADO.obtener_si_cambio(ver_cli)
         if res is not None:
-            return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+            return {"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": _DOCK.laminando}
+        # Si en el arranque preset_bundle() aún no estaba listo (ver==0), reintentar limpiamente
+        if ver_cli == 0 and _ESTADO.version == 0:
+            preset = leer_preset_vivo_orca(host_orca)
+            if preset:
+                _DOCK.actualizar_hw_vivo(preset)
+                res_p, ver_p, fuente_p = _ESTADO.guardar_perfil_vivo(preset)
+                return {"type": "datos", "datos": res_p, "version": ver_p, "fuente": fuente_p, "laminando": _DOCK.laminando}
+        if cmd == "dock_sync" and bool(mensaje.get("laminando")) != bool(_DOCK.laminando):
+            return {"type": "laminando", "laminando": _DOCK.laminando}
         return None
 
     if cmd == "leer_perfil":
         preset = leer_preset_vivo_orca(host_orca)
-        res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
-        return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+        if preset:
+            _DOCK.actualizar_hw_vivo(preset)
+            res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset)
+            return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
+        return {"type": "estado", "texto": "Perfil de OrcaSlicer aún no disponible"}
 
     if cmd == "cargar_gcode":
         nombre = str(mensaje.get("nombre") or "archivo.gcode")
@@ -10156,11 +13147,11 @@ def manejar_mensaje_ui(
             crudo = base64.b64decode(b64, validate=False)
             if len(crudo) > _MAX_BYTES_SUBIDA:
                 return {"type": "estado", "texto": "Archivo G-code supera 25 MB"}
-            analisis = analizar_gcode_orca_bytes(crudo, nombre=nombre)
             preset = leer_preset_vivo_orca(host_orca)
+            _DOCK.actualizar_hw_vivo(preset)
             _, hw_vivo = construir_analisis_desde_preset(preset)
+            analisis = analizar_gcode_orca_bytes(crudo, nombre=nombre)
             meta_gc = analisis.get("meta") or {}
-            # C02: pasar explícitamente hardware vivo junto al del G-code para detectar discrepancias sin ocultar bloqueos
             res, ver, fuente = _ESTADO.guardar_laminado(
                 analisis,
                 hardware={
@@ -10187,8 +13178,8 @@ def manejar_mensaje_ui(
             crudo = base64.b64decode(b64, validate=False)
             if len(crudo) > _MAX_BYTES_SUBIDA:
                 return {"type": "estado", "texto": "Archivo CSV supera 25 MB"}
-            tel = leer_telemetria_csv_bytes(crudo, nombre=nombre)
             preset = leer_preset_vivo_orca(host_orca)
+            tel = leer_telemetria_csv_bytes(crudo, nombre=nombre)
             res, ver, fuente = _ESTADO.guardar_csv(tel, preset_respaldo=preset)
             return {"type": "datos", "datos": res, "version": ver, "fuente": fuente}
         except ErrorTamanoArchivo as exc:
@@ -10204,14 +13195,40 @@ def generar_html_inicial_orca(host_orca: Any | None = None, tema_inicial: str = 
     res, _, _ = _ESTADO.obtener_actual()
     if res is None:
         preset = leer_preset_vivo_orca(host_orca)
-        res, _, _ = _ESTADO.guardar_perfil_vivo(preset)
+        if preset:
+            _DOCK.actualizar_hw_vivo(preset)
+            res, _, _ = _ESTADO.guardar_perfil_vivo(preset)
+        else:
+            an_v, hw_v = construir_analisis_desde_preset({})
+            res = diagnosticar(an_v, hardware=hw_v)
     return generar_reporte_html(res, tema_inicial=tema_inicial)
 
 
 def procesar_gcode_post_laminado(gcode_path: str | Path) -> dict[str, Any]:
-    """Ejecutado por el hook oficial `psGCodePostProcess` (carpeta pre-aprobada, 0 popups, 0 UI)."""
+    """Ejecutado por el hook oficial `psGCodePostProcess` (hilo worker, carpeta pre-aprobada, 0 popups, 0 UI)."""
+    with _DOCK._lock:
+        gen_inicio = _DOCK.generacion_laminado
     analisis = analizar_gcode_orca(gcode_path)
-    res, _, _ = _ESTADO.guardar_laminado(analisis, hardware={"pipeline_activo": True}, prefijo_fuente="Slice Orca")
+    hw_cache = _DOCK.obtener_hw_vivo_cache()
+    meta_gc = analisis.get("meta") or {}
+    hw_post = {
+        "impresora": hw_cache.get("impresora") if not meta_gc.get("modelo_impresora_gcode") else None,
+        "imagen_impresora": hw_cache.get("imagen_impresora"),
+        "boquilla_diametro_mm": hw_cache.get("boquilla_diametro_mm"),
+        "boquilla_material": hw_cache.get("boquilla_material"),
+        "pipeline_activo": True,
+    }
+    with _DOCK._lock:
+        if _DOCK.generacion_laminado != gen_inicio:
+            # El usuario cambió de placa o inició otro laminado mientras analizaba: descartar sin pisar estado
+            return diagnosticar(analisis, hardware=hw_post)
+        res, _, _ = _ESTADO.guardar_laminado(analisis, hardware=hw_post, prefijo_fuente="Slice Orca")
+        sha16 = str((res.get("contexto") or {}).get("sha256_16") or "")
+        _DOCK.generacion_analizada = _DOCK.generacion_laminado
+        _DOCK.pendiente_publicar_ui = True
+        _DOCK.aviso_estado_dock = None
+        if sha16:
+            _DOCK.sha_ultimo_slice = sha16
     return res
 
 
@@ -10248,7 +13265,7 @@ def registrar_en_orca(modulo_orca: Any | None = None) -> dict[str, Any]:
                 return generar_html_inicial_orca(host_orca=m, tema_inicial="macos27-dark")
 
             def on_message(self, data: Any) -> None:
-                resp = manejar_mensaje_ui(data if isinstance(data, dict) else {}, host_orca=m)
+                resp = manejar_mensaje_ui(_normalizar_mensaje_ui(data), host_orca=m)
                 if resp is not None:
                     self.post_message(resp)
 
@@ -10271,6 +13288,7 @@ def registrar_en_orca(modulo_orca: Any | None = None) -> dict[str, Any]:
                 if not ruta:
                     return m.ExecutionResult.success("Replix Check: sin ruta de G-code.")
                 try:
+                    # Hilo de laminado (worker): sólo analizar y guardar estado; UI publica en SlicingJobComplete
                     res = procesar_gcode_post_laminado(ruta)
                     titulo = (res.get("cuello_botella") or {}).get("titulo") or "Pre-vuelo listo"
                     return m.ExecutionResult.success(f"Replix Check: {titulo}")
@@ -10284,52 +13302,44 @@ def registrar_en_orca(modulo_orca: Any | None = None) -> dict[str, Any]:
     script_base = getattr(script_mod, "ScriptPluginCapabilityBase", None)
     if script_base is not None:
         class ReplixCheckWindowScript(script_base):  # type: ignore[misc, valid-type]
-            window: Any = None
-            _cola: queue.Queue[dict[str, Any]] | None = None
-            _cancelado = False
-
             def get_name(self) -> str:
                 return "Open Replix Check"
 
-            def execute(self) -> Any:
-                if self.window is not None and self.window.is_open():
-                    return m.ExecutionResult.success("Replix Check ya está abierto.")
-                cola: queue.Queue[dict[str, Any]] = queue.Queue()
-                self._cola = cola
-                self._cancelado = False
+            def on_load(self) -> None:
                 try:
-                    html = generar_html_inicial_orca(host_orca=m, tema_inicial="macos27-dark")
-                    self.window = m.host.ui.create_window(
-                        title=f"{PLUGIN_NAME} v{PLUGIN_VERSION}",
-                        html=html,
-                        width=1180,
-                        height=760,
-                        on_message=self._al_mensaje,
-                        on_close=lambda: cola.put({"cmd": "_close"}),
-                    )
-                    while True:
-                        ev = cola.get()
-                        if self._cancelado or ev.get("cmd") == "_close":
-                            return m.ExecutionResult.success("Replix Check cerrado.")
-                except Exception as exc:
-                    return m.ExecutionResult.failure(
-                        getattr(getattr(m, "PluginResult", None), "RecoverableError", 1),
-                        f"No se pudo abrir la ventana de Replix Check: {exc}",
-                    )
-                finally:
-                    self._cola = None
-                    self.window = None
+                    if _DOCK.soporta_dock(m):
+                        _DOCK.abrir_dock(m, forzar=False)
+                except Exception:
+                    pass
+
+            def on_unload(self) -> None:
+                try:
+                    _DOCK.cerrar_todo()
+                except Exception:
+                    pass
+
+            def on_lifecycle_event(self, event: Any, ctx: Any) -> None:
+                try:
+                    _DOCK.registrar_evento_ciclo(m, event, ctx)
+                except Exception:
+                    pass
+
+            def execute(self) -> Any:
+                # Nivel 1: abrir tarjetita acoplable de ~300 px junto al visor 3D (disponible desde 2.5.0+)
+                if _DOCK.soporta_dock(m):
+                    ok_dock = _DOCK.abrir_dock(m, forzar=True)
+                    if ok_dock:
+                        return m.ExecutionResult.success("Replix Check: panel rápido abierto.")
+                # Respaldo unificado: reutilizar el gestor de ventana de detalles (sin ventana paralela)
+                if _DOCK.abrir_ventana_detalles(m):
+                    return m.ExecutionResult.success("Replix Check: ventana de detalles abierta.")
+                return m.ExecutionResult.failure(
+                    getattr(getattr(m, "PluginResult", None), "RecoverableError", 1),
+                    "No se pudo abrir el panel ni la ventana de Replix Check.",
+                )
 
             def on_cancelled(self) -> None:
-                self._cancelado = True
-                if self._cola is not None:
-                    self._cola.put({"cmd": "_close"})
-
-            def _al_mensaje(self, data: Any) -> None:
-                resp = manejar_mensaje_ui(data if isinstance(data, dict) else {}, host_orca=m)
-                win = self.window
-                if resp is not None and win is not None and win.is_open():
-                    win.post(resp)
+                pass
 
         m.register_capability(ReplixCheckWindowScript)
         registradas.append("script")

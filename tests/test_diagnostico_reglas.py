@@ -454,7 +454,8 @@ class TestReglasDiagnostico(unittest.TestCase):
         av = next(a for a in res["semaforo_prevuelo"]["avisos"] if a["codigo"] == "TRASLADO_BAJO_POR_OBJETO")
         self.assertIn("-0.60 mm", av["titulo"])
         self.assertIn("posible interferencia (-0.60 mm)", av["detalle"])
-        self.assertIn("+1.60 mm", av["detalle"])
+        self.assertIn("Por capa", av["detalle"])
+        self.assertIn("Proceso › Otros › Ajustes especiales", av["detalle"])
 
     def test_v021_colision_al_final_y_arcos_viaje_g2_g3_y_huecos_termicos_y_csv_aislado(self):
         from replix_check.laminadores.traslados import ESTADO_RIESGO, ESTADO_SIN_RIESGO, revisar_traslados_por_objeto

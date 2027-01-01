@@ -115,6 +115,61 @@ def _analizar_plan_desde_lineas(
     z_por_capa: dict[int, float] = {}
     r_por_capa: dict[int, float] = {}
     herramientas_por_capa: dict[int, list[int]] = {}
+    # Geometría compacta observable por objeto y por capa (alzado X-Z + huella Capa 1 X-Y)
+    bounds_obj: dict[int, list[float]] = {}  # obj_idx -> [x_min, x_max, y_min, y_max, z_min, z_max]
+    c1_bounds_por_obj: dict[int, list[float]] = {}  # obj_idx -> [x_min, x_max, y_min, y_max] de su 1a capa real
+    z_primera_capa_por_obj: dict[int, float] = {}
+    nombre_obj_por_idx: dict[int, str] = {}
+    x_rango_por_capa: dict[int, list[float]] = {}  # capa -> [x_min, x_max]
+    c1_bounds: list[float] | None = None  # [x_min, x_max, y_min, y_max]
+    c1_largo_extr_mm = 0.0
+    c1_tramos_muestra: list[list[float]] = []  # hasta 96 segmentos compactos [x0, y0, x1, y1] de Capa 1
+    c1_tramos_vistos = 0
+    tipo_linea_actual: str | None = None
+    _tipos_aux_huella = ("skirt", "brim", "wipe tower", "prime tower", "custom", "support")
+    g92_off_x = 0.0
+    g92_off_y = 0.0
+    g92_off_z = 0.0
+
+    def _extremos_segmento_o_arco(
+        ax0: float, ay0: float, ax1: float, ay1: float,
+        es_arc: bool, iof: float | None, jof: float | None, hor: bool,
+    ) -> tuple[float, float, float, float, float]:
+        if not es_arc or (iof is None and jof is None):
+            return min(ax0, ax1), max(ax0, ax1), min(ay0, ay1), max(ay0, ay1), math.hypot(ax1 - ax0, ay1 - ay0)
+        iv = iof or 0.0
+        jv = jof or 0.0
+        r = math.hypot(iv, jv)
+        if r <= 1e-6:
+            return min(ax0, ax1), max(ax0, ax1), min(ay0, ay1), max(ay0, ay1), math.hypot(ax1 - ax0, ay1 - ay0)
+        cx, cy = ax0 + iv, ay0 + jv
+        largo = longitud_arco_xy(ax0, ay0, ax1, ay1, iv, jv, hor)
+        if math.hypot(ax1 - ax0, ay1 - ay0) <= 1e-4:
+            return cx - r, cx + r, cy - r, cy + r, largo
+        xs = [ax0, ax1]
+        ys = [ay0, ay1]
+        a0 = math.atan2(ay0 - cy, ax0 - cx)
+        a1 = math.atan2(ay1 - cy, ax1 - cx)
+        two_pi = 2.0 * math.pi
+        if hor:
+            barrido = (a0 - a1) % two_pi
+            if barrido <= 1e-6:
+                barrido = two_pi
+            for ang in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
+                delta = (a0 - ang) % two_pi
+                if delta <= barrido + 1e-6:
+                    xs.append(cx + r * math.cos(ang))
+                    ys.append(cy + r * math.sin(ang))
+        else:
+            barrido = (a1 - a0) % two_pi
+            if barrido <= 1e-6:
+                barrido = two_pi
+            for ang in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
+                delta = (ang - a0) % two_pi
+                if delta <= barrido + 1e-6:
+                    xs.append(cx + r * math.cos(ang))
+                    ys.append(cy + r * math.sin(ang))
+        return min(xs), max(xs), min(ys), max(ys), largo
 
     iter_largos = iter(largos_bytes) if largos_bytes is not None else None
 
@@ -129,6 +184,7 @@ def _analizar_plan_desde_lineas(
                 byte_fin_por_capa[capa_num] = offset_bytes
             capa_num += 1
             capa_tiene_extrusion = False
+            tipo_linea_actual = None
             byte_inicio_por_capa[capa_num] = offset_bytes
             obj_idx_por_capa[capa_num] = obj_idx_actual
             tipos_vistos_capa = set()
@@ -146,7 +202,7 @@ def _analizar_plan_desde_lineas(
             if (
                 not usa_marcas_objeto
                 and z_max_obj_actual is not None
-                and (z_max_obj_actual - z_marc) > 1.0
+                and (z_max_obj_actual - z_marc) >= 0.15
             ):
                 obj_idx_actual += 1
                 z_max_obj_actual = z_marc
@@ -162,6 +218,7 @@ def _analizar_plan_desde_lineas(
         if s.startswith(";"):
             tipo_txt = extraer_tipo_linea_marcador(s)
             if capa_num > 0 and tipo_txt is not None:
+                tipo_linea_actual = tipo_txt
                 if tipo_txt not in tipos_vistos_capa:
                     tipos_vistos_capa.add(tipo_txt)
                     tipos_por_capa.setdefault(capa_num, []).append(tipo_txt)
@@ -177,6 +234,7 @@ def _analizar_plan_desde_lineas(
                     if nombre_obj not in obj_idx_por_nombre:
                         obj_idx_por_nombre[nombre_obj] = len(obj_idx_por_nombre) + 1
                     nuevo_idx = obj_idx_por_nombre[nombre_obj]
+                    nombre_obj_por_idx[nuevo_idx] = nombre_obj
                     if obj_nombre_actual is not None and nuevo_idx != obj_idx_actual:
                         z_max_obj_actual = None
                     obj_nombre_actual = nombre_obj
@@ -200,6 +258,7 @@ def _analizar_plan_desde_lineas(
                 if nombre_obj not in obj_idx_por_nombre:
                     obj_idx_por_nombre[nombre_obj] = len(obj_idx_por_nombre) + 1
                 nuevo_idx = obj_idx_por_nombre[nombre_obj]
+                nombre_obj_por_idx[nuevo_idx] = nombre_obj
                 if obj_nombre_actual is not None and nuevo_idx != obj_idx_actual:
                     z_max_obj_actual = None
                 obj_nombre_actual = nombre_obj
@@ -252,10 +311,15 @@ def _analizar_plan_desde_lineas(
                 if eje == "E":
                     e_prev = val_g92
                 elif eje == "X":
+                    if pos_x is not None:
+                        g92_off_x = (pos_x + g92_off_x) - val_g92
                     pos_x = val_g92
                 elif eje == "Y":
+                    if pos_y is not None:
+                        g92_off_y = (pos_y + g92_off_y) - val_g92
                     pos_y = val_g92
                 elif eje == "Z":
+                    g92_off_z = (z_actual + g92_off_z) - val_g92
                     z_actual = val_g92
             offset_bytes += largo_bytes
             continue
@@ -370,7 +434,63 @@ def _analizar_plan_desde_lineas(
                 z_por_capa[capa_num] = z_actual
 
             if tiene_e and de > 0:
-                movimientos_extrusion_count += 1
+                if capa_num >= 1 and pos_x is not None and pos_y is not None and nx is not None and ny is not None:
+                    px0 = pos_x + g92_off_x
+                    py0 = pos_y + g92_off_y
+                    px1 = nx + g92_off_x
+                    py1 = ny + g92_off_y
+                    pz_phys = z_por_capa.get(capa_num, z_actual + g92_off_z)
+                    oi_act = obj_idx_actual
+                    sx_min, sx_max, sy_min, sy_max, seg_len_real = _extremos_segmento_o_arco(
+                        px0, py0, px1, py1, es_arco, i_off, j_off, es_horario
+                    )
+                    if seg_len_real > 1e-4:
+                        movimientos_extrusion_count += 1
+                    es_aux_huella = bool(tipo_linea_actual and any(tok in tipo_linea_actual.lower() for tok in _tipos_aux_huella))
+                    if not es_aux_huella:
+                        bo = bounds_obj.get(oi_act)
+                        if bo is None:
+                            bounds_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max, pz_phys, pz_phys]
+                        else:
+                            bo[0] = min(bo[0], sx_min)
+                            bo[1] = max(bo[1], sx_max)
+                            bo[2] = min(bo[2], sy_min)
+                            bo[3] = max(bo[3], sy_max)
+                            bo[4] = min(bo[4], pz_phys)
+                            bo[5] = max(bo[5], pz_phys)
+                    xr = x_rango_por_capa.get(capa_num)
+                    if xr is None:
+                        x_rango_por_capa[capa_num] = [sx_min, sx_max]
+                    else:
+                        xr[0] = min(xr[0], sx_min)
+                        xr[1] = max(xr[1], sx_max)
+                    if not es_aux_huella and pz_phys > 0:
+                        z_c1_obj = z_primera_capa_por_obj.get(oi_act)
+                        if z_c1_obj is None:
+                            z_primera_capa_por_obj[oi_act] = pz_phys
+                            z_c1_obj = pz_phys
+                        if abs(pz_phys - z_c1_obj) <= 0.05:
+                            c1_largo_extr_mm += seg_len_real
+                            bo1 = c1_bounds_por_obj.get(oi_act)
+                            if bo1 is None:
+                                c1_bounds_por_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max]
+                            else:
+                                bo1[0] = min(bo1[0], sx_min)
+                                bo1[1] = max(bo1[1], sx_max)
+                                bo1[2] = min(bo1[2], sy_min)
+                                bo1[3] = max(bo1[3], sy_max)
+                            if c1_bounds is None:
+                                c1_bounds = [sx_min, sx_max, sy_min, sy_max]
+                            else:
+                                c1_bounds[0] = min(c1_bounds[0], sx_min)
+                                c1_bounds[1] = max(c1_bounds[1], sx_max)
+                                c1_bounds[2] = min(c1_bounds[2], sy_min)
+                                c1_bounds[3] = max(c1_bounds[3], sy_max)
+                            c1_tramos_vistos += 1
+                            if len(c1_tramos_muestra) < 96:
+                                c1_tramos_muestra.append([round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)])
+                            elif c1_tramos_vistos % max(2, c1_tramos_vistos // 96) == 0:
+                                c1_tramos_muestra[c1_tramos_vistos % 96] = [round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)]
                 if f_actual and f_actual > 0 and pos_x is not None and pos_y is not None and nx is not None and ny is not None:
                     if es_arco and (i_off is not None or j_off is not None):
                         dist = longitud_arco_xy(pos_x, pos_y, nx, ny, i_off or 0.0, j_off or 0.0, es_horario)
@@ -422,7 +542,7 @@ def _analizar_plan_desde_lineas(
     if capa_num > 0:
         byte_fin_por_capa[capa_num] = offset_bytes
 
-    formato_no_compatible = capa_num == 0 and movimientos_extrusion_count > 0
+    formato_no_compatible = (capa_num == 0) or (movimientos_extrusion_count == 0)
 
     tiempo_extr_total_s = 0.0
     for c in range(1, capa_num + 1):
@@ -484,7 +604,67 @@ def _analizar_plan_desde_lineas(
     if duracion_plan_s is None and r_inicial_min is not None:
         duracion_plan_s = round(r_inicial_min * 60.0, 1)
 
-    total_objetos = len(set(obj_idx_por_capa.values())) if obj_idx_por_capa else 0
+    total_objetos = len(bounds_obj) if bounds_obj else (len(set(obj_idx_por_capa.values())) if obj_idx_por_capa else 0)
+
+    # Silueta X-Z compacta (hasta 48 bandas ordenadas por Z para cualquier G-code)
+    perfil_xz_crudo: list[list[float]] = []
+    for c_k in sorted(x_rango_por_capa):
+        zc = z_por_capa.get(c_k)
+        if zc is not None and zc > 0:
+            xr = x_rango_por_capa[c_k]
+            perfil_xz_crudo.append([round(zc, 2), round(xr[0], 2), round(xr[1], 2), int(obj_idx_por_capa.get(c_k, 1))])
+    if len(perfil_xz_crudo) > 48:
+        paso_xz = max(1, len(perfil_xz_crudo) // 48)
+        perfil_xz = perfil_xz_crudo[::paso_xz]
+        if perfil_xz[-1] != perfil_xz_crudo[-1]:
+            perfil_xz.append(perfil_xz_crudo[-1])
+    else:
+        perfil_xz = perfil_xz_crudo
+
+    objetos_geom = [
+        {
+            "idx": oi,
+            "id": nombre_obj_por_idx.get(oi, f"pieza_{oi}"),
+            "x_min": round(bo[0], 2),
+            "x_max": round(bo[1], 2),
+            "y_min": round(bo[2], 2),
+            "y_max": round(bo[3], 2),
+            "z_min": round(bo[4], 2),
+            "z_max": round(bo[5], 2),
+        }
+        for oi, bo in sorted(bounds_obj.items())
+    ]
+    huella_capa1 = None
+    if c1_bounds is not None:
+        ax_mm = round(max(0.0, c1_bounds[1] - c1_bounds[0]), 2)
+        ay_mm = round(max(0.0, c1_bounds[3] - c1_bounds[2]), 2)
+        huella_capa1 = {
+            "x_min": round(c1_bounds[0], 2),
+            "x_max": round(c1_bounds[1], 2),
+            "y_min": round(c1_bounds[2], 2),
+            "y_max": round(c1_bounds[3], 2),
+            "ancho_x_mm": ax_mm,
+            "ancho_y_mm": ay_mm,
+            "largo_extrusion_mm": round(c1_largo_extr_mm, 1),
+            "tramos": c1_tramos_muestra,
+        }
+    huella_por_objeto = [
+        {
+            "idx": oi,
+            "id": nombre_obj_por_idx.get(oi, f"pieza_{oi}"),
+            "ancho_x_mm": round(max(0.0, b1[1] - b1[0]), 2),
+            "ancho_y_mm": round(max(0.0, b1[3] - b1[2]), 2),
+            "z_max_mm": round(bounds_obj[oi][5], 2) if oi in bounds_obj else None,
+        }
+        for oi, b1 in sorted(c1_bounds_por_obj.items())
+    ]
+    geometria_gcode = {
+        "disponible": bool(objetos_geom or perfil_xz),
+        "objetos": objetos_geom,
+        "perfil_xz": perfil_xz,
+        "huella_capa1": huella_capa1,
+        "huella_por_objeto": huella_por_objeto,
+    }
 
     return {
         "meta": meta,
@@ -499,6 +679,7 @@ def _analizar_plan_desde_lineas(
         "flujo_histograma_s": flujo_histograma_s,
         "flujo_histograma_bin_mm3s": HIST_FLUJO_BIN_MM3S,
         "flujo_max_por_slot_observado": flujo_por_slot_resumen,
+        "geometria_gcode": geometria_gcode,
         "boquilla_capa1_gcode_c": temp_boq_por_capa.get(1) or meta.get("boquilla_temp_capa1_c"),
         "boquilla_cuerpo_gcode_c": temp_boq_por_capa.get(2) or temp_boq_por_capa.get(3) or meta.get("boquilla_temp_c"),
         "flujo_pico_p98_mm3s": flujo_pico_p98,
@@ -509,6 +690,23 @@ def _analizar_plan_desde_lineas(
 
 def analizar_gcode_orca(ruta: str | Path) -> dict[str, Any]:
     """Analiza un G-code de OrcaSlicer en disco y devuelve metadatos, prueba detectada, traslados y plan físico."""
+    p = Path(ruta)
+    with p.open("rb") as fh_chk:
+        cab = fh_chk.read(4096)
+    es_gz = cab[:2] == b"\x1f\x8b" or p.name.lower().endswith(".gz")
+    if p.name.lower().endswith(".bgcode") or (not es_gz and (cab[:4] == b"GCDE" or b"\x00" in cab)):
+        sha16 = hashlib.sha256(cab).hexdigest()[:16]
+        meta_bin = leer_metadatos_lineas([], nombre=p.name, tamano_bytes=p.stat().st_size, sha256_16=sha16)
+        res_bin = _analizar_plan_desde_lineas([], meta_bin, {"reconocida": False}, largos_bytes=[])
+        res_bin["formato_no_compatible"] = True
+        res_bin["traslados"] = {
+            "secuencia": None,
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "z_hop_adicional_mm": None,
+            "estado": "NO_EVALUABLE",
+        }
+        return res_bin
     meta = leer_metadatos_gcode(ruta)
     prueba = orca_pruebas.reconocer_archivo(str(ruta))
     pares = iter_lineas_y_bytes_gcode(ruta, max_bytes=MAX_GCODE_UNCOMPRESSED_BYTES)
@@ -518,16 +716,17 @@ def analizar_gcode_orca(ruta: str | Path) -> dict[str, Any]:
         lineas_gen.append(txt)
         largos_gen.append(n_b)
     res = _analizar_plan_desde_lineas(lineas_gen, meta, prueba, largos_bytes=largos_gen)
-    if meta.get("secuencia_impresion") == "by object":
-        res["traslados"] = revisar_traslados_por_objeto(lineas_gen)
-    else:
+    sec_decl = meta.get("secuencia_impresion")
+    if sec_decl == "by layer":
         res["traslados"] = {
-            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "secuencia": "by layer",
             "traslados_riesgosos": [],
             "peor_holgura_mm": None,
             "z_hop_adicional_mm": None,
             "estado": "SIN_RIESGO",
         }
+    else:
+        res["traslados"] = revisar_traslados_por_objeto(lineas_gen)
     return res
 
 
@@ -542,6 +741,19 @@ def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dic
         max_mb = MAX_GCODE_UNCOMPRESSED_BYTES / (1024 * 1024)
         raise ErrorTamanoArchivo(f"G-code supera el límite de {max_mb:.0f} MB.")
     sha16 = hashlib.sha256(crudo).hexdigest()[:16]
+    es_binario = crudo[:4] == b"GCDE" or b"\x00" in crudo[:4096] or nombre.lower().endswith(".bgcode")
+    if es_binario:
+        meta_bin = leer_metadatos_lineas([], nombre=nombre, tamano_bytes=len(datos), sha256_16=sha16)
+        res_bin = _analizar_plan_desde_lineas([], meta_bin, {"reconocida": False}, largos_bytes=[])
+        res_bin["formato_no_compatible"] = True
+        res_bin["traslados"] = {
+            "secuencia": None,
+            "traslados_riesgosos": [],
+            "peor_holgura_mm": None,
+            "z_hop_adicional_mm": None,
+            "estado": "NO_EVALUABLE",
+        }
+        return res_bin
     raw_lines = crudo.splitlines(keepends=True)
     for rb in raw_lines:
         if len(rb) > MAX_LINEA_BYTES:
@@ -551,14 +763,15 @@ def analizar_gcode_orca_bytes(datos: bytes, nombre: str = "subido.gcode") -> dic
     meta = leer_metadatos_lineas(lineas, nombre=nombre, tamano_bytes=len(datos), sha256_16=sha16)
     prueba = orca_pruebas.reconocer(lineas)
     res = _analizar_plan_desde_lineas(lineas, meta, prueba, largos_bytes=largos)
-    if meta.get("secuencia_impresion") == "by object":
-        res["traslados"] = revisar_traslados_por_objeto(lineas)
-    else:
+    sec_decl = meta.get("secuencia_impresion")
+    if sec_decl == "by layer":
         res["traslados"] = {
-            "secuencia": meta.get("secuencia_impresion") or "by layer",
+            "secuencia": "by layer",
             "traslados_riesgosos": [],
             "peor_holgura_mm": None,
             "z_hop_adicional_mm": None,
             "estado": "SIN_RIESGO",
         }
+    else:
+        res["traslados"] = revisar_traslados_por_objeto(lineas)
     return res
