@@ -22,7 +22,7 @@ from replix_check.laminadores.base import normalizar_material_boquilla
 from replix_check.laminadores.orca_pruebas import UNIDAD_POR_TIPO_PRUEBA
 from replix_check.telemetria_csv import alinear_telemetria_con_capas
 
-VERSION_MOTOR = "0.4.0"
+VERSION_MOTOR = "0.4.1"
 
 _RUTAS_ORCA: dict[str, dict[str, str]] = {
     "TRASLADO_BAJO_POR_OBJETO": {
@@ -280,7 +280,12 @@ TOLERANCIA_HEURISTICA_PERFIL = 1.15
 MATERIALES_CAMARA = frozenset({"asa", "abs", "pa", "pc", "ppa"})
 CAMARA_REF_MIN_C = {"asa": 45.0, "abs": 45.0, "pa": 45.0, "pc": 55.0, "ppa": 55.0}
 
-_PATRON_FIBRA = re.compile(r"(?:^|[\s\-_])(?:CF|GF)(?:$|[\s\-_])|carbon|fibra", re.IGNORECASE)
+_PATRON_FIBRA = re.compile(
+    r"(?:^|[\s\-_/])(?:CF|GF)\d{0,2}(?:$|[\s\-_/,;])"
+    r"|\bcarbon(?:o)?[\s\-]+(?:fib(?:er|re|ra)|filled|reinforc)"
+    r"|\b(?:fibra\s+de\s+(?:carbono|vidrio)|glass[\s\-]+fib(?:er|re)|fiberglass|kevlar|aramid)\b",
+    re.IGNORECASE,
+)
 _PATRON_GLOW = re.compile(r"(?:^|[\s\-_])(?:glow|fosforescente|luminoso)(?:$|[\s\-_])", re.IGNORECASE)
 _RE_HEX_STRICT = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$")
 
@@ -742,26 +747,101 @@ def diagnosticar(
             "origen": "G-CODE",
         })
 
-    # R1.6 Pressure Advance extremo en extrusor directo (se omite si retracción >= 3 mm sugiere Bowden)
+    # R1.6 Pressure Advance extremo en extrusor directo (evaluado por slot activo cuando hay varios)
     pa_hab_raw = str(meta.get("pa_habilitado") or "").strip().lower()
     pa_activo = pa_hab_raw in ("1", "true", "yes", "on")
     pa_val = meta.get("pa_valor")
     retraccion_val = meta.get("retraccion_mm")
-    es_posible_bowden = retraccion_val is not None and retraccion_val >= 3.0
-    if pa_activo and pa_val is not None and pa_val > 0.12 and not es_posible_bowden:
-        _subir_color("AMARILLO")
-        avisos_r1.append({
-            "codigo": "PA_ALTO_POSIBLE_BOWDEN",
-            "severidad": "AMARILLO",
-            "titulo": f"Pressure Advance alto ({pa_val:.3f})",
-            "detalle": "Valores > 0.12 en extrusor directo pueden abrir huecos en esquinas; confirma si es extrusor Bowden.",
-            "origen": "G-CODE",
-        })
+    pa_hab_slots = meta.get("pa_habilitado_por_slot") or []
+    pa_val_slots = meta.get("pa_valor_por_slot") or []
+    ret_slots = meta.get("retraccion_por_slot") or []
+    mats_slots = meta.get("materiales_lista") or []
+    slots_usados_idx = meta.get("slots_usados") or []
+    indices_eval = (
+        slots_usados_idx
+        if slots_usados_idx
+        else (list(range(len(mats_slots))) if len(mats_slots) > 1 else [])
+    )
 
-    # R1.7 Ventilador constante vs. polímero (usa fan_min_pct para no confundir con ráfagas en puentes/voladizos)
+    def _slot_val(lista: list[Any], idx: int, fallback: Any) -> Any:
+        if idx < len(lista) and lista[idx] is not None:
+            return lista[idx]
+        if len(lista) == 1 and lista[0] is not None:
+            return lista[0]
+        return fallback
+
+    if len(indices_eval) > 1 and (len(pa_val_slots) > 1 or len(pa_hab_slots) > 1):
+        for s_idx in indices_eval:
+            ph_s = str(_slot_val(pa_hab_slots, s_idx, pa_hab_raw) or "").strip().lower() in ("1", "true", "yes", "on")
+            pv_s = _slot_val(pa_val_slots, s_idx, pa_val)
+            rt_s = _slot_val(ret_slots, s_idx, retraccion_val)
+            if ph_s and pv_s is not None and pv_s > 0.12 and not (rt_s is not None and rt_s >= 3.0):
+                _subir_color("AMARILLO")
+                avisos_r1.append({
+                    "codigo": "PA_ALTO_POSIBLE_BOWDEN",
+                    "severidad": "AMARILLO",
+                    "titulo": f"Pressure Advance alto ({pv_s:.3f}) en T{s_idx + 1}",
+                    "detalle": "Valores > 0.12 en extrusor directo pueden abrir huecos en esquinas; confirma si es extrusor Bowden.",
+                    "origen": "G-CODE",
+                })
+                break
+    else:
+        es_posible_bowden = retraccion_val is not None and retraccion_val >= 3.0
+        if pa_activo and pa_val is not None and pa_val > 0.12 and not es_posible_bowden:
+            _subir_color("AMARILLO")
+            avisos_r1.append({
+                "codigo": "PA_ALTO_POSIBLE_BOWDEN",
+                "severidad": "AMARILLO",
+                "titulo": f"Pressure Advance alto ({pa_val:.3f})",
+                "detalle": "Valores > 0.12 en extrusor directo pueden abrir huecos en esquinas; confirma si es extrusor Bowden.",
+                "origen": "G-CODE",
+            })
+
+    # R1.7 Ventilador constante vs. polímero (evaluado individualmente por slot activo en multimaterial)
     fan_min = meta.get("fan_min_pct")
     fan_max = meta.get("fan_max_pct")
-    if familia_mat in MATERIALES_CAMARA:
+    fan_min_slots = meta.get("fan_min_por_slot") or []
+    fan_max_slots = meta.get("fan_max_por_slot") or []
+    if len(indices_eval) > 1 and (len(fan_min_slots) > 1 or len(fan_max_slots) > 1):
+        ya_aviso_tec = False
+        ya_aviso_pla = False
+        for s_idx in indices_eval:
+            mat_s = mats_slots[s_idx] if s_idx < len(mats_slots) else ""
+            fam_s = _familia_material(mat_s)
+            fmin_s = _slot_val(fan_min_slots, s_idx, None)
+            fmax_s = _slot_val(fan_max_slots, s_idx, None)
+            if fam_s in MATERIALES_CAMARA and not ya_aviso_tec:
+                if fmin_s is not None and fmin_s > 35.0:
+                    _subir_color("AMARILLO")
+                    avisos_r1.append({
+                        "codigo": "VENTILADOR_ALTO_TECNICO",
+                        "severidad": "AMARILLO",
+                        "titulo": f"Ventilador constante en {fmin_s:.0f} % para {fam_s.upper()} (T{s_idx + 1})",
+                        "detalle": "Enfriamiento constante > 35 % en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.",
+                        "origen": "G-CODE",
+                    })
+                    ya_aviso_tec = True
+                elif fmin_s is None and fmax_s is not None and fmax_s > 55.0:
+                    _subir_color("AMARILLO")
+                    avisos_r1.append({
+                        "codigo": "VENTILADOR_ALTO_TECNICO",
+                        "severidad": "AMARILLO",
+                        "titulo": f"Ventilador hasta {fmax_s:.0f} % en {fam_s.upper()} (T{s_idx + 1})",
+                        "detalle": "Verifica que este enfriamiento sólo aplique a puentes/voladizos y no a capas normales.",
+                        "origen": "G-CODE",
+                    })
+                    ya_aviso_tec = True
+            elif fam_s == "pla" and not ya_aviso_pla and fmax_s is not None and fmax_s <= 0.0:
+                _subir_color("AMARILLO")
+                avisos_r1.append({
+                    "codigo": "VENTILADOR_APAGADO_PLA",
+                    "severidad": "AMARILLO",
+                    "titulo": f"Ventilador de capa en 0 % para PLA (T{s_idx + 1})",
+                    "detalle": "Sin enfriamiento en PLA los voladizos y puentes suelen deformarse.",
+                    "origen": "G-CODE",
+                })
+                ya_aviso_pla = True
+    elif familia_mat in MATERIALES_CAMARA:
         if fan_min is not None and fan_min > 35.0:
             _subir_color("AMARILLO")
             avisos_r1.append({
@@ -1922,6 +2002,42 @@ def construir_resumen_tarjetita(resultado: dict[str, Any]) -> dict[str, Any]:
         })
         slot_sin_lim_agregado = True
 
+    # Si el diagnóstico principal proviene de telemetría CSV (caída térmica, fusión o ritmo),
+    # reflejarlo en las tarjetas del dock para jamás mostrar «Review» junto a «No conflicts».
+    cuello_tipo = str(cuello.get("tipo") or "")
+    cuello_sev = str(cuello.get("severidad") or "")
+    if not es_solo_perfil and cuello_tipo in ("TERMICO_CALENTADOR", "ZONA_FUSION_BOQUILLA", "RITMO_EJES") and cuello_sev in ("ROJO", "AMARILLO"):
+        if cuello_tipo == "TERMICO_CALENTADOR":
+            c_ico = "temp"
+            c_tit_es = "Caída térmica del calentador (CSV)"
+            c_tit_en = "Heater temperature drop (CSV)"
+            c_acc_es = "Revisa PID, termistor o flujo máximo"
+            c_acc_en = "Check PID, thermistor, or flow cap"
+        elif cuello_tipo == "ZONA_FUSION_BOQUILLA":
+            c_ico = "flow"
+            c_tit_es = "Límite de zona de fusión / extrusor"
+            c_tit_en = "Melt-zone / extruder limit"
+            c_acc_es = "Baja flujo máximo en Filamento"
+            c_acc_en = "Lower max volumetric speed"
+        else:
+            c_ico = "warn"
+            c_tit_es = "Impresión más lenta que el plan (CSV)"
+            c_tit_en = "Print slower than slicer plan (CSV)"
+            c_acc_es = "Revisa aceleración / jerk en perfil"
+            c_acc_en = "Check accel / jerk limits"
+        items.insert(0, {
+            "codigo": cuello_tipo,
+            "severidad": cuello_sev,
+            "icono": c_ico,
+            "titulo_es": c_tit_es,
+            "titulo_en": c_tit_en,
+            "accion_es": c_acc_es,
+            "accion_en": c_acc_en,
+            "z_mm": None,
+            "capa": None,
+            "origen": "MEDIDO",
+        })
+
     # Si sólo falta CAMARA_NO_DEFINIDA (sin hallazgos reales ni secuencia desconocida),
     # no subir el dock a AVISO ni disparar notificación (coherente con el OK verde de Nivel 2).
     seq_no_decl = any(a.get("codigo") == "SECUENCIA_NO_DECLARADA" for a in faltantes)
@@ -1964,7 +2080,7 @@ def construir_resumen_tarjetita(resultado: dict[str, Any]) -> dict[str, Any]:
         dibujo = "choque"
     elif cod_prim in ("VENTILADOR_ALTO_TECNICO", "VENTILADOR_APAGADO_PLA"):
         dibujo = "ventilador"
-    elif cod_prim in ("SALTO_TERMICO_C1_C2", "CAMA_FRIA_MATERIAL_TECNICO", "PLA_CAMA_ALTA_MULTIMATERIAL"):
+    elif cod_prim in ("SALTO_TERMICO_C1_C2", "CAMA_FRIA_MATERIAL_TECNICO", "PLA_CAMA_ALTA_MULTIMATERIAL", "TERMICO_CALENTADOR"):
         dibujo = "temperatura"
     elif es_solo_perfil:
         dibujo = "perfil"

@@ -1,10 +1,10 @@
 # Replix Check
 
-Replix Check inspects the G-code OrcaSlicer generates — starting from a docked quick panel right next to your plate (`v0.4.0`), and opening a full diagnostic view when you need charts, X-Z / X-Y geometry, Z-height failure inspection, Max Flowrate calibration, or CSV telemetry comparison.
+![Replix Check v0.4.1: Docked Quick Panel inside OrcaSlicer](docs/assets/preview_dock_en.png)
 
-We built it after a filament-change collision damaged a hotend in our workshop. It runs locally inside OrcaSlicer 2.5+, requires no external dependencies (`dependencies = []`), never writes files or makes network requests (`Low risk`), and is released under Apache-2.0.
+Catch risky travels and compare sliced flow with your measured limits. Replix Check adds a compact **Docked Quick Panel** beside your plate in OrcaSlicer 2.5+ (plus a full diagnostic view) to inspect ASCII G-code, point to verified OrcaSlicer settings to review, and compare your profile against your physical Max Flowrate test or optional printer CSV logs.
 
-![Replix Check v0.4.0: Docked Quick Panel inside OrcaSlicer](docs/assets/preview_dock_en.png)
+Built after a multi-color `by object` collision snapped a hotend in our workshop (`OrcaSlicer #17990`). **100% offline, pure Python stdlib (`dependencies = []`), read-only (`Low risk`), English & Spanish UI built in**, Apache-2.0.
 
 ---
 
@@ -12,44 +12,44 @@ We built it after a filament-change collision damaged a hotend in our workshop. 
 
 OrcaSlicer already enforces `filament_max_volumetric_speed` and handles standard nozzle checks when configured. Replix Check inspects the resulting `.gcode` (and optional printer telemetry `.csv`) for gaps around slicing and real prints:
 
-### 1. Docked Quick Panel + X-Z / X-Y Trajectory Map (`v0.4.0`)
-- **Two-level workflow:** A compact docked panel (`~310 px`) sits beside Preview/Prepare showing your live OrcaSlicer profile before slicing, then switches to a clear `Review` / `Warning` / `Ready` card with real metrics (`Peak flow`, `Height · Layers`, `Nozzle / Bed`, `Time · Mode`) and slice-to-slice progress (e.g., `2→0 crossings`).
+### 1. Docked Quick Panel + X-Z / X-Y Trajectory Map (`v0.4.1`)
+- **Two-level workflow:** A compact docked panel (`~310 px`) sits beside Preview/Prepare showing your live OrcaSlicer profile before slicing, then switches to a clear `Review` / `Check` / `Ready` card with real metrics (`Peak flow`, `Height · Layers`, `Nozzle / Bed`, `Time · Mode`) and slice-to-slice progress (e.g., `2→0 crossings`).
 - **X-Z Elevation & Layer 1 X-Y diagrams:** Plots finished objects, magnified X-Z low-clearance travels with signed interference badges (e.g., `-1.60 mm`), Layer 1 footprint, height-to-base ratio (`H/base`), and a dedicated **Extrusion time per layer (`s`)** view.
-- **Exact OrcaSlicer setting paths:** Every finding links to verified OrcaSlicer EN/ES setting paths (e.g., `Process › Others › Special mode`, `Filament › Cooling`) with clear `From → To` guidance.
+- **Verified OrcaSlicer setting paths:** Supported findings link to verified OrcaSlicer EN/ES setting paths (e.g., `Process › Others › Special mode`, `Filament › Cooling`) with clear `From → To` guidance.
 
-![Replix Check v0.4.0: X-Z Sequential Interference & Exact OrcaSlicer Path in Dark Mode](docs/assets/preview_dark_en.png)
+![Replix Check v0.4.1: X-Z Sequential Interference & OrcaSlicer Setting Path in Dark Mode](docs/assets/preview_dark_en.png)
 
 ### 2. Failure-Height G-code Inspector (`Inspect height (mm)`) & Operational Margin
-- Set any failure height (`Z mm`) on **any G-code** (not just calibration tests) to inspect an asymmetric layer window (`C-5 .. C+2` vs. baseline `C-11 .. C-6`) and list observable G-code changes: flow jumps, nozzle/bed target changes, part fan deltas, speed jumps / new critical line types (`Bridge`, `Overhang wall`, `Top surface`, `Solid infill`), filament changes, sequential low-clearance travels, and aligned printer telemetry.
+- Set a failure height (`Z mm`) on **ASCII G-code** (not just calibration tests) to inspect an asymmetric layer window (`C-5 .. C+2` vs. baseline `C-11 .. C-6`) and list observable G-code changes: flow jumps, nozzle/bed target changes, part fan deltas, speed jumps / new critical line types (`Bridge`, `Overhang wall`, `Top surface`, `Solid infill`), filament changes, sequential low-clearance travels, and aligned printer telemetry.
 - Groups multi-object sequential prints by object (`obj_idx`) so adjacent objects never contaminate each other's window.
-- Compact **Operational Margin** strip separates declared profile cap (`DECLARED` / `G-CODE`, marked `Not comparable` if an active multi-slot filament has no cap), sliced `P98` + `Max` peak + exact segment time `>= 85%` (`G-CODE`), and your optional measured ceiling (`MEASURED`) — never inventing a margin when unmeasured.
+- Compact **Operational Margin** strip separates declared profile cap (`DECLARED` / `G-CODE`, marked `Not comparable` when multi-slot caps differ or an active slot has no cap), sliced `P98` + `Max` peak + segment time `>= 85%` (`G-CODE`), and your optional measured ceiling (`MEASURED`) — never inventing a margin when unmeasured.
 - Includes two built-in anonymized workshop recreations (1-click demo) so you can explore the full workflow before slicing.
 
 ### 3. Sequential (`by object`) Low-Clearance Travel Check
-- Scans `print_sequence = by object` G-code in a single pass (including pure vertical Z descents, diagonal endpoint collisions, short objects `>= 0.15 mm` without `; printing object` labels, `G2`/`G3` arc extrusion and curved arc travels, `G90`/`G91`/`G92` physical coordinates, simultaneous XY+retract moves, post-start crossings, and end-of-print travels) and flags travel moves passing under `1.0 mm` over an already-finished object, including right after a toolchange (`T0`..`Tn` or `M6211`).
+- Scans `print_sequence = by object` ASCII G-code in a single pass (using 2D supercover grid indexing, full XY nozzle-radius capsule clearance, pure vertical Z descents, short objects `>= 0.15 mm` in integer microns without `; printing object` labels, `G2`/`G3` arc extrusion and curved arc travels, `G90`/`G91`/`G92` physical coordinates, simultaneous XY+retract moves, post-start crossings, and end-of-print travels) and flags travel moves passing under `1.0 mm` over an already-finished object, including right after a toolchange (`T0`..`Tn` or `M6211`).
 - Explicitly warns if a very dense file exceeds the 250,000-segment 2D map cap or if `print_sequence` is missing so incomplete geometric coverage never produces a blind green pass.
 - Built from a real multi-color `by object` collision in our shop that snapped a hotend heatbreak ([OrcaSlicer #17990](https://github.com/OrcaSlicer/OrcaSlicer/issues/17990), fixed upstream in OrcaSlicer `v2.5.4`). Still catches regressions, older slicer versions, custom filament-change G-code, and tight object layouts.
 
-![Replix Check v0.4.0: Sequential By-Object Collision Check in Light Mode](docs/assets/preview_light_en.png)
+![Replix Check v0.4.1: Sequential By-Object Collision Check in Light Mode](docs/assets/preview_light_en.png)
 
 ### 4. Interactive Max Flowrate Caliper
 - Auto-detects OrcaSlicer's built-in **Max Flowrate** calibration print and automates the height-to-flow lookup from Orca's calibration workflow.
-- Slide the caliper to the height (`mm`) where defects begin to read the last clean step (`mm3/s`) and copy a practical cap back into OrcaSlicer.
+- Slide the caliper to the height (`mm`) where defects begin to read the last clean step (`mm3/s`) and copy a practical cap back into OrcaSlicer (out-of-range heights are rejected cleanly).
 - Includes **Quality (70%)** and **Speed (86%)** presets plus an editable target percentage (`50%` to `95%`).
 - If an attached telemetry CSV shows the print was cancelled or stopped early, Replix Check notes the last recorded layer height as a reference without inventing a melt-zone failure until you confirm the defect height on the part.
 
-![Replix Check v0.4.0: Max Flowrate Caliper and CSV Telemetry](docs/assets/preview_max_flow_en.png)
+![Replix Check v0.4.1: Max Flowrate Caliper and CSV Telemetry](docs/assets/preview_max_flow_en.png)
 
 ### 5. Cross-Setting Pre-Flight Checks (Active Slots Only)
 - Reads `nozzle_type`, `retract_length`, `layer_height`, bed temperature, and `print_sequence` directly from the sliced G-code when present.
 - Evaluates only filament slots that actually extrude (`> 0.01 g`), avoiding warnings from idle AMS/MMU slots:
-  - Abrasive filaments (`CF`, `GF`, Glow) paired with a brass nozzle.
+  - Abrasive filaments (`CF`, `GF`, `CF20`, `GF25`, carbon/glass fiber, Glow) paired with a brass nozzle, without false positives on `Polycarbonate`.
   - `PLA` loaded on a `>= 75 C` multi-material bed.
-  - Steady part cooling fan `> 35%` on `ABS`, `ASA`, `PA`, `PC`, or `PPA` (using the steady floor fan speed so bridge/overhang bursts do not trigger false alarms) and `0%` fan on `PLA`.
+  - Per-slot steady part cooling fan `> 35%` on `ABS`, `ASA`, `PA`, `PC`, or `PPA` (so `PLA` cooling does not trigger false alarms on `ASA` in multi-material jobs) and `0%` fan on `PLA`.
   - Layer 1 to body nozzle temperature jump `>= 20 C`.
-  - High Pressure Advance (`> 0.12`, skipped on Bowden setups with `retract_length >= 3.0 mm`).
+  - Per-slot high Pressure Advance (`> 0.12`, skipped on Bowden setups with `retract_length >= 3.0 mm`).
   - Layer height `> 75%` or `> 90%` of nozzle diameter, and cold beds on engineering polymers.
-  - Per-slot volumetric flow checks (`> 15%` above that active slot's declared cap), explicitly reporting any active slot whose flow cap is unset (`0` or missing) instead of cross-comparing against another filament's limit.
+  - Per-slot volumetric flow checks (`> 15%` above that active slot's declared cap, including curved microsegments `>= 0.05 mm`), explicitly reporting any active slot whose flow cap is unset (`0` or missing) instead of cross-comparing against another filament's limit.
 - Undeclared optional inputs (such as chamber temperature on an unheated printer) are grouped separately under **Not set**.
 
 ### 6. Optional Post-Print Telemetry Comparison (CSV + Klipper `File_Position`)
@@ -162,7 +162,7 @@ If you hit a false positive, a missing check, or a printer/slicer quirk, open a 
 
 ## Resumen en Español (México)
 
-**Replix Check v0.4.0** es el previo abierto, gratuito y de sólo lectura de **Replix Core** (**3DREPLIX**, Cuautitlán Izcalli, México) para **OrcaSlicer 2.5+**:
+**Replix Check v0.4.1** es el previo abierto, gratuito y de sólo lectura de **Replix Core** (**3DREPLIX**, Cuautitlán Izcalli, México) para **OrcaSlicer 2.5+**:
 
 - **Panel Rápido acoplable (`~310 px`) + flujo en 2 niveles:** vive al lado de tu placa mostrando tu perfil activo antes de laminar y, al exportar/enviar con `Slicing pipeline` (o al abrir un `.gcode`), presenta el semáforo `Revisar` / `Aviso` / `Listo`, dibujo protagonista, métricas reales y comparación en RAM contra el laminado anterior (p. ej. `2→0 cruces`).
 - **Diagrama X-Z y Capa 1 X-Y + rutas exactas en OrcaSlicer:** dibuja piezas terminadas, cruces bajos con holgura firmada (`-1.60 mm`), huella de Capa 1, relación `H/base`, tiempo de extrusión por capa y la ruta exacta en OrcaSlicer (`Proceso › Otros › Ajustes especiales`, `Filamento › Refrigeración`) en español e inglés.

@@ -2,6 +2,16 @@
 
 All notable changes to **Replix Check** are documented in this file.
 
+## [0.4.1] - 2027-01-01
+
+### Fixed & Hardened
+- **Exact 2D supercover & full XY-capsule clearance (`laminadores/traslados.py`, `laminadores/orca.py`):** Replaced naive spatial-cell sampling with exact 2D supercover cell traversal so diagonal segments crossing cell corners never escape indexing; minimized travel `Z` across the full XY contact interval (`dist <= 0.6 mm` nozzle radius) instead of only centerline/endpoints; switched unlabeled object Z-drop detection (`>= 0.15 mm`) to integer microns (`>= 150 µm`) to prevent IEEE-754 float misses (`0.35 -> 0.20 mm`).
+- **Curved microsegments, flow histogram & stationary purges (`laminadores/orca.py`):** Integrated extruded microsegments (`>= 0.05 mm`) into volumetric flow, duration, and histogram metrics so fine curved toolpaths no longer report zero time or miss over-cap flows; refined histogram resolution to `0.01 mm³/s` to eliminate mid-bin rounding drops; excluded zero-XY stationary purges from Layer 1 and object bounding footprints.
+- **Abrasive filament & multi-material per-slot checks (`laminadores/base.py`, `diagnostico_cuello.py`):** Recognized numeric fiber suffixes (`PA6-CF20`, `PA6-GF25`, etc.) while preventing false abrasive warnings on `Polycarbonate`; evaluated steady cooling fan and Pressure Advance per active slot so `PLA` cooling never triggers false technical-polymer fan alerts on `ASA`.
+- **Plate switching, stale CSV & diff preservation (`plugin_orca.py`):** Cleared attached CSV telemetry on plate/project change or slice invalidation; kept `ultimo_laminado_comparable` separate from live `PERFIL` so slicing followed by export still computes `2→0 crossings` diffs; bound `PlateSelected` invalidation against delayed `psGCodePostProcess` workers so switching plates before hook entry cannot publish a previous plate's report.
+- **Dock thermal cards, caliper bounds & multi-slot PDF honesty (`diagnostico_cuello.py`, `panel_dock.py`, `reporte_html.py`):** Surfaced CSV thermal/melt-zone/runtime diagnoses inside the Dock cards (eliminating `Review` + `No conflicts`), replaced `6c` with explicit `6 layers` / `6 capas`, rejected out-of-range Max Flowrate caliper heights (`> z_max`) and disabled Copy, promoted live-loaded Max Flowrate + steady CSV sessions to `ZONA_FUSION_BOQUILLA` on height change, marked mixed multi-slot caps (`16/30`) as `Not comparable` in Margin Triangle, Flow Chart, and 1-page PDF (no false `158 %`), and expanded telemetry height-report container (`176px`) to prevent clipping.
+- **Docs & OrcaCloud listing (`docs/ORCACLOUD_DESCRIPTION.md`, `README.md`):** Updated `docs/ORCACLOUD_DESCRIPTION.md` from `v0.2.1` to `v0.4.1` with fresh screenshots and calibrated opening copy matching verified offline behavior.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

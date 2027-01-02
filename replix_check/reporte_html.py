@@ -634,7 +634,7 @@ h1.hero-title {
   gap: 6px; margin-top: 6px;
 }
 .side-col:has(#sec-telemetry:not(.hidden)) .height-report-list {
-  max-height: 112px;
+  max-height: 176px;
 }
 .side-section { min-width: 0; }
 .side-h2 {
@@ -1010,7 +1010,7 @@ h1.hero-title {
             </svg>
           </span>
           <span>Replix <span class="brand-accent">Check</span></span>
-          <span id="brand-version" class="ver-badge mono">v0.4.0</span>
+          <span id="brand-version" class="ver-badge mono">v0.4.1</span>
         </div>
         <i class="sep"></i>
         <span class="flex file-chip" id="file-chip">
@@ -2169,7 +2169,7 @@ function esPruebaFlujoMaximo() {
 function resolverAlturaLocal(escalones, alt) {
   if (!escalones || !escalones.length || alt == null) return null;
   const zVals = escalones.map(e => e.z_hasta).filter(z => z != null && isFinite(Number(z))).map(Number);
-  if (zVals.length && alt > Math.max(...zVals) + 0.5) return null;
+  if (zVals.length && (alt <= 0 || alt > Math.max(...zVals) + 0.05)) return null;
   let falla = null, sano = null;
   for (let i = 0; i < escalones.length; i++) {
     const e = escalones[i];
@@ -2237,8 +2237,43 @@ function cuelloActual(m) {
   const techoEff = m.techo != null ? m.techo : m.tope;
   const altOrig = DATOS.flujo?.altura_vernier_mm ?? null;
   if (state.medidoOverride == null && state.alturaMm === altOrig) return bn;
+  if (techoEff == null) {
+    const zMax = obtenerZMax();
+    const fuera = state.alturaMm != null && zMax > 0 && state.alturaMm > zMax + 0.05;
+    return {
+      ...bn,
+      titulo: "Max Flowrate",
+      resumen: fuera
+        ? t("hrOutOfRange").replace("{z}", zMax.toFixed(2))
+        : t(state.alturaMm == null ? "measureFirst" : "noCleanStep")
+    };
+  }
+  if (bn.tipo === "SOLO_PREVUELO") {
+    const tieneTel = DATOS.capa_evaluacion === "CAPA_2_TELEMETRIA";
+    const cal = (DATOS.componentes || {}).calentador || {};
+    const fallaTxt = m.falla != null ? `${Number(m.falla).toFixed(1)} mm³/s` : `${Number(techoEff).toFixed(1)} mm³/s`;
+    if (tieneTel && cal.estado === "OK") {
+      return {
+        ...bn,
+        tipo: "ZONA_FUSION_BOQUILLA",
+        regla: "R4",
+        severidad: "AMARILLO",
+        titulo: "Posible límite de zona de fusión / extrusor",
+        resumen: `Sin caída térmica sostenida en telemetría; la falla en ${fallaTxt} apunta a capacidad de fusión o empuje del extrusor.`,
+        accion: `Usa ${Number(m.s || techoEff).toFixed(1)} mm³/s (Velocidad) o ${Number(m.q || techoEff).toFixed(1)} mm³/s (Calidad) en OrcaSlicer.`
+      };
+    }
+    return {
+      ...bn,
+      tipo: "TOPE_VERNIER_SIN_TELEMETRIA",
+      regla: "R2",
+      severidad: "INFO",
+      titulo: `Tope físico medido: ${Number(techoEff).toFixed(1)} mm³/s`,
+      resumen: `Falla en ${fallaTxt} (sin telemetría CSV para separar calentador vs. zona de fusión).`,
+      accion: `Ajusta filament_max_volumetric_speed a ${Number(m.s || techoEff).toFixed(1)} mm³/s (Velocidad).`
+    };
+  }
   if (!["TOPE_VERNIER_SIN_TELEMETRIA", "ZONA_FUSION_BOQUILLA"].includes(bn.tipo)) return bn;
-  if (techoEff == null) return { ...bn, titulo: "Max Flowrate", resumen: t(state.alturaMm == null ? "measureFirst" : "noCleanStep") };
   const titulo = (bn.titulo || "").replace(/[\d.]+ mm³\/s/, `${Number(techoEff).toFixed(1)} mm³/s`);
   const resumen = (bn.resumen || "").replace(/la falla en [\d.]+ mm³\/s/i,
     m.falla == null ? "El tope medido" : `La falla en ${Number(m.falla).toFixed(1)} mm³/s`);
@@ -2345,8 +2380,7 @@ function onHeightInput(v) {
   if (v === "" || v == null) { clearHeight(); return; }
   const n = parseFloat(v);
   if (!isFinite(n) || n < 0) return;
-  const zMax = obtenerZMax();
-  state.alturaMm = zMax > 0 && n > zMax + 0.5 ? +(zMax + 0.5).toFixed(2) : +n.toFixed(2);
+  state.alturaMm = +n.toFixed(2);
   state.objIdxSel = null;
   if (esPruebaFlujoMaximo()) state.medidoOverride = null;
   state.copiedMsg = "";
@@ -2445,7 +2479,7 @@ function margenActual(m) {
   const mo = DATOS.margen_operativo || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
   const tarjM = (DATOS.resumen_tarjetita && DATOS.resumen_tarjetita.metricas) ? DATOS.resumen_tarjetita.metricas : {};
-  const limNoComp = tarjM.limite_comparable === false;
+  const limNoComp = tarjM.limite_comparable === false || !!gFlow.flujo_perfil_es_minimo_multislot;
   const declarado = limNoComp ? null : (mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null));
   const origenDeclarado = limNoComp ? "G-CODE" : (mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE"));
   const gcodeP98 = mo.gcode_p98_mm3s != null ? Number(mo.gcode_p98_mm3s) : (mo.gcode_pico_mm3s != null ? Number(mo.gcode_pico_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null));
@@ -3051,7 +3085,7 @@ function construirAporteAnonimo() {
   const avisos = avisosEfectivos(m, mg).map(a => a.codigo);
   return {
     schema: "replix-check-community-v1",
-    version: DATOS.version || "0.4.0",
+    version: DATOS.version || "0.4.1",
     slicer: sanitizarTextoComunidad((ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer") || "OrcaSlicer",
     calibration_type: pr.reconocida ? (pr.tipo || null) : null,
     calibration_unit: m.unidad || null,
@@ -3171,7 +3205,9 @@ function renderMenus() {
 function renderPlotFlow(gFlow, insp) {
   const pts = gFlow.puntos || [];
   if (!pts.length) return "";
-  const lim = gFlow.limite_perfil_mm3s != null ? Number(gFlow.limite_perfil_mm3s) : 0;
+  const lim = gFlow.flujo_perfil_es_minimo_multislot
+    ? 0
+    : (gFlow.limite_perfil_mm3s != null ? Number(gFlow.limite_perfil_mm3s) : 0);
   const vals = pts.map(p => Number(p.flujo_mm3s || 0));
   const rawMax = Math.max(...vals, lim > 0 ? lim * 1.15 : 0, 8);
   const stepY = rawMax <= 12 ? 2 : (rawMax <= 24 ? 4 : (rawMax <= 40 ? 5 : 10));
@@ -3814,12 +3850,14 @@ function construirHojaPdf() {
   const kpiFlowSub = techoPdf != null
     ? `${t("quality")} ${fmt(m.q)} · ${t("speed")} ${fmt(m.s)} [${etiquetaOrigen("DERIVADO")}]`
     : (gFlow.pico_max_mm3s != null ? `${t("chartPeak")} ${fmt(gFlow.pico_max_mm3s)} mm³/s (L${gFlow.capa_pico_max || "?"}) [G-CODE]` : `[${etiquetaOrigen("NO_EVALUABLE")}]`);
-  const kpiProfVal = m.pref != null ? `${fmt(m.pref)} mm³/s` : "—";
+  const kpiProfVal = mg.limNoComp
+    ? (state.lang === "en" ? "Not comparable" : "No comparable")
+    : (m.pref != null ? `${fmt(m.pref)} mm³/s` : "—");
   const kpiProfSub = esPruebaFlujoMaximo()
     ? (techoPdf != null ? `${t("mtCalibRec")} ${fmt(m.active)} mm³/s (${mg.objetivoPct}%) [${etiquetaOrigen("DERIVADO")}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`)
     : ((mg.margenPct != null)
         ? `${t("mtMargin")} ${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)} % @ ${mg.objetivoPct}% [${etiquetaOrigen("DERIVADO")}]`
-        : ((m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / ${state.lang === "en" ? "profile" : "perfil"} [${etiquetaOrigen(mg.origenDeclarado)}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`));
+        : ((!mg.limNoComp && m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / ${state.lang === "en" ? "profile" : "perfil"} [${etiquetaOrigen(mg.origenDeclarado)}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`));
   const tC1 = aj.nozzle_temperature_initial_layer_actual;
   const tC = aj.nozzle_temperature;
   const kpiTempVal = tC != null ? `${Math.round(tC)} °C` : "—";
@@ -4029,7 +4067,7 @@ function render() {
 
   // Textos del header y menú Opciones
   const verEl = document.getElementById("brand-version");
-  if (verEl) verEl.textContent = `v${DATOS.version || "0.4.0"}`;
+  if (verEl) verEl.textContent = `v${DATOS.version || "0.4.1"}`;
   document.getElementById("lbl-open-gcode").textContent = t("openGcode");
   document.getElementById("lbl-options").textContent = t("optionsBtn");
   document.getElementById("lbl-opt-prof").textContent = t("optProf");

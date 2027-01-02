@@ -547,6 +547,17 @@ def leer_metadatos_lineas(
     if retraccion is None:
         retraccion = _valor_slot_float("retract_length")
     diam_fil_meta = _valor_slot_float("filament_diameter")
+    pa_hab_por_slot = [
+        p.strip().strip('"').strip("'").lower()
+        for p in re.split(r"[;,]", limpiar_texto_valor(ajustes_seguros.get("enable_pressure_advance")))
+        if p.strip()
+    ]
+    pa_val_por_slot = _parsear_lista_floats_opcional(ajustes_seguros.get("pressure_advance"))
+    fan_min_por_slot = _parsear_lista_floats_opcional(ajustes_seguros.get("fan_min_speed"))
+    fan_max_por_slot = _parsear_lista_floats_opcional(ajustes_seguros.get("fan_max_speed"))
+    retraccion_por_slot = _parsear_lista_floats_opcional(
+        ajustes_seguros.get("retraction_length") or ajustes_seguros.get("retract_length")
+    )
 
     return {
         "archivo": nombre,
@@ -586,9 +597,14 @@ def leer_metadatos_lineas(
         "modelo_impresora_gcode": limpiar_texto_valor(ajustes_seguros.get("printer_model")),
         "pa_habilitado": _valor_slot_str("enable_pressure_advance"),
         "pa_valor": _valor_slot_float("pressure_advance"),
+        "pa_habilitado_por_slot": pa_hab_por_slot,
+        "pa_valor_por_slot": pa_val_por_slot,
         "fan_min_pct": _valor_slot_float("fan_min_speed"),
         "fan_max_pct": _valor_slot_float("fan_max_speed"),
+        "fan_min_por_slot": fan_min_por_slot,
+        "fan_max_por_slot": fan_max_por_slot,
         "retraccion_mm": retraccion,
+        "retraccion_por_slot": retraccion_por_slot,
         "brim_type": limpiar_texto_valor(ajustes_seguros.get("brim_type")) or None,
         "brim_width_mm": primer_numero(ajustes_seguros.get("brim_width")),
         "colores_filamento": extraer_colores_filamento(ajustes_seguros),

@@ -60,7 +60,7 @@ _PLANTILLA_DOCK_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Replix Check v0.4.0</title>
+<title>Replix Check v0.4.1</title>
 <style>
 :root {
   --bg: #171A1F;
@@ -697,8 +697,11 @@ function renderDockMetricsGrid(tarj, ctx, isEn) {
   const picoVal = picoNum != null
     ? `${picoNum.toFixed(1)}${limComp != null ? ` / ${limComp.toFixed(0)}` : ""} mm³/s`
     : limTxt;
+  const capasSuf = met.capas
+    ? ` · ${met.capas} ${isEn ? (Number(met.capas) === 1 ? "layer" : "layers") : (Number(met.capas) === 1 ? "capa" : "capas")}`
+    : "";
   const hCapas = (met.z_max_mm != null || met.capas != null)
-    ? `${met.z_max_mm != null ? `${Number(met.z_max_mm).toFixed(1)} mm` : "—"}${met.capas ? ` · ${met.capas}c` : ""}`
+    ? `${met.z_max_mm != null ? `${Number(met.z_max_mm).toFixed(1)} mm` : "—"}${capasSuf}`
     : capaTxt;
   const durTxt = fmtDurCorto(met.duracion_planeada_s);
   const tieneFan = met.fan_max_pct != null;
@@ -727,7 +730,7 @@ function renderDock() {
   const d = DOCK_DATOS || {};
   const ctx = d.contexto || {};
   const geom = d.geometria_trayectorias || {};
-  const tarj = d.resumen_tarjetita || { version: d.version || "0.4.0", estado: "LISTO", dibujo_tipo: "listo", hallazgos: [], metricas: {} };
+  const tarj = d.resumen_tarjetita || { version: d.version || "0.4.1", estado: "LISTO", dibujo_tipo: "listo", hallazgos: [], metricas: {} };
   const est = tarj.estado || "LISTO";
   const met = tarj.metricas || {};
 
@@ -859,7 +862,7 @@ function renderDock() {
       <div class="dock-brand">
         ${DOCK_LOGO_SVG}
         <span class="dock-name">Replix <span>Check</span></span>
-        <span class="dock-ver">v${dockEsc(tarj.version || "0.4.0")}</span>
+        <span class="dock-ver">v${dockEsc(tarj.version || "0.4.1")}</span>
       </div>
       <div class="head-right">
         <span class="pill ${pillCls}">${dockEsc(pillTxt)}</span>

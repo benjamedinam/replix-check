@@ -74,6 +74,82 @@ def _extraer_nombre_exclude_object(codigo: str) -> str | None:
     return None
 
 
+def _celdas_supercover(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    tam: float = TAM_CELDA_MM,
+) -> list[tuple[int, int]]:
+    """Devuelve todas las celdas de la rejilla tocadas por el segmento (supercover 2D exacto)."""
+    ix0 = int(math.floor(x0 / tam))
+    iy0 = int(math.floor(y0 / tam))
+    ix1 = int(math.floor(x1 / tam))
+    iy1 = int(math.floor(y1 / tam))
+    if ix0 == ix1 and iy0 == iy1:
+        return [(ix0, iy0)]
+
+    celdas: list[tuple[int, int]] = [(ix0, iy0)]
+    dx = x1 - x0
+    dy = y1 - y0
+    step_x = 1 if dx > 0 else (-1 if dx < 0 else 0)
+    step_y = 1 if dy > 0 else (-1 if dy < 0 else 0)
+
+    if step_x != 0:
+        borde_x = (ix0 + (1 if step_x > 0 else 0)) * tam
+        t_max_x = (borde_x - x0) / dx
+        t_delta_x = abs(tam / dx)
+    else:
+        t_max_x = float("inf")
+        t_delta_x = float("inf")
+
+    if step_y != 0:
+        borde_y = (iy0 + (1 if step_y > 0 else 0)) * tam
+        t_max_y = (borde_y - y0) / dy
+        t_delta_y = abs(tam / dy)
+    else:
+        t_max_y = float("inf")
+        t_delta_y = float("inf")
+
+    ix, iy = ix0, iy0
+    max_iter = abs(ix1 - ix0) + abs(iy1 - iy0) + 4
+    for _ in range(max_iter):
+        if ix == ix1 and iy == iy1:
+            break
+        if abs(t_max_x - t_max_y) <= 1e-12:
+            # Cruce exacto por esquina: incluir ambas celdas ortogonales adyacentes (supercover)
+            if ix != ix1:
+                celdas.append((ix + step_x, iy))
+            if iy != iy1:
+                celdas.append((ix, iy + step_y))
+            if ix != ix1:
+                ix += step_x
+                t_max_x += t_delta_x
+            if iy != iy1:
+                iy += step_y
+                t_max_y += t_delta_y
+            celdas.append((ix, iy))
+        elif t_max_x < t_max_y:
+            if ix == ix1:
+                iy += step_y
+                t_max_y += t_delta_y
+            else:
+                ix += step_x
+                t_max_x += t_delta_x
+            celdas.append((ix, iy))
+        else:
+            if iy == iy1:
+                ix += step_x
+                t_max_x += t_delta_x
+            else:
+                iy += step_y
+                t_max_y += t_delta_y
+            celdas.append((ix, iy))
+    if (ix1, iy1) != celdas[-1]:
+        celdas.append((ix1, iy1))
+    return celdas
+
+
 def _registrar_segmento_en_mapa(
     segmentos: list[tuple[float, float, float, float, float, str]],
     indice_celdas: dict[tuple[int, int], list[int]],
@@ -84,32 +160,15 @@ def _registrar_segmento_en_mapa(
     z: float,
     pieza_id: str,
 ) -> bool:
-    """Registra un segmento 2D extruido en el índice espacial de celdas; False si alcanza el tope."""
+    """Registra un segmento 2D extruido en el índice espacial de celdas (supercover); False si alcanza el tope."""
     if len(segmentos) >= MAX_SEGMENTOS_MAPA:
         return False
     idx = len(segmentos)
     segmentos.append((x0, y0, x1, y1, z, pieza_id))
-    dx = x1 - x0
-    dy = y1 - y0
-    if abs(dx) <= TAM_CELDA_MM and abs(dy) <= TAM_CELDA_MM:
-        c0 = (int(math.floor(x0 / TAM_CELDA_MM)), int(math.floor(y0 / TAM_CELDA_MM)))
-        indice_celdas.setdefault(c0, []).append(idx)
-        c1 = (int(math.floor(x1 / TAM_CELDA_MM)), int(math.floor(y1 / TAM_CELDA_MM)))
-        if c1 != c0:
-            indice_celdas.setdefault(c1, []).append(idx)
-        return True
-
-    pasos = int(max(abs(dx), abs(dy)) / PASO_MUESTREO_EXTRUSION_MM) + 1
-    inv = 1.0 / pasos
-    celdas_vistos: set[tuple[int, int]] = set()
-    for i in range(pasos + 1):
-        t = i * inv
-        clave = (
-            int(math.floor((x0 + dx * t) / TAM_CELDA_MM)),
-            int(math.floor((y0 + dy * t) / TAM_CELDA_MM)),
-        )
-        if clave not in celdas_vistos:
-            celdas_vistos.add(clave)
+    celdas_vistas: set[tuple[int, int]] = set()
+    for clave in _celdas_supercover(x0, y0, x1, y1, TAM_CELDA_MM):
+        if clave not in celdas_vistas:
+            celdas_vistas.add(clave)
             indice_celdas.setdefault(clave, []).append(idx)
     return True
 
@@ -134,6 +193,52 @@ def _dist_punto_a_seg_2d(
     return math.hypot(px - proj_x, py - proj_y), t
 
 
+def _intervalo_lineal_en_rango(
+    coef: float,
+    const: float,
+    lo: float,
+    hi: float,
+) -> tuple[float, float] | None:
+    """Devuelve el subintervalo de `t` en `[0, 1]` que cumple `lo <= coef*t + const <= hi`."""
+    eps = 1e-12
+    if abs(coef) <= eps:
+        return (0.0, 1.0) if (lo - eps <= const <= hi + eps) else None
+    t0 = (lo - const) / coef
+    t1 = (hi - const) / coef
+    if t0 > t1:
+        t0, t1 = t1, t0
+    a = max(0.0, t0)
+    b = min(1.0, t1)
+    return (a, b) if a <= b + eps else None
+
+
+def _intervalo_en_circulo(
+    ax0: float,
+    ay0: float,
+    vx: float,
+    vy: float,
+    cx: float,
+    cy: float,
+    r2: float,
+) -> tuple[float, float] | None:
+    """Devuelve el subintervalo de `t` en `[0, 1]` donde `||A(t) - C||^2 <= r2`."""
+    dx = ax0 - cx
+    dy = ay0 - cy
+    a = vx * vx + vy * vy
+    c = dx * dx + dy * dy - r2
+    if a <= 1e-12:
+        return (0.0, 1.0) if c <= 1e-12 else None
+    b = 2.0 * (dx * vx + dy * vy)
+    disc = b * b - 4.0 * a * c
+    if disc < -1e-12:
+        return None
+    sq = math.sqrt(max(0.0, disc))
+    inv = 0.5 / a
+    t0 = max(0.0, (-b - sq) * inv)
+    t1 = min(1.0, (-b + sq) * inv)
+    return (t0, t1) if t0 <= t1 + 1e-12 else None
+
+
 def _min_holgura_seg_a_seg(
     ax0: float,
     ay0: float,
@@ -148,40 +253,61 @@ def _min_holgura_seg_a_seg(
     z_ext: float,
     radio: float,
 ) -> float | None:
-    """Devuelve la peor holgura Z si el traslado A pasa a <= `radio` (XY) de la extrusión B."""
+    """Devuelve la peor holgura Z minimizada sobre TODO el intervalo XY donde A(t) entra a <= `radio` de B."""
     if max(ax0, ax1) + radio < min(bx0, bx1) or min(ax0, ax1) - radio > max(bx0, bx1):
         return None
     if max(ay0, ay1) + radio < min(by0, by1) or min(ay0, ay1) - radio > max(by0, by1):
         return None
 
-    pz_min: float | None = None
     vx = ax1 - ax0
     vy = ay1 - ay0
     wx = bx1 - bx0
     wy = by1 - by0
-    denom = vx * wy - vy * wx
-    if abs(denom) > 1e-12:
-        dx = bx0 - ax0
-        dy = by0 - ay0
-        t = (dx * wy - dy * wx) / denom
-        u = (dx * vy - dy * vx) / denom
-        if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
-            pz_min = az0 + (az1 - az0) * t
+    r2 = radio * radio
 
-    for qx, qy in ((bx0, by0), (bx1, by1)):
-        dist, t_a = _dist_punto_a_seg_2d(qx, qy, ax0, ay0, ax1, ay1)
-        if dist <= radio:
-            pz = az0 + (az1 - az0) * t_a
-            if pz_min is None or pz < pz_min:
-                pz_min = pz
-    for px, py, pz in ((ax0, ay0, az0), (ax1, ay1, az1)):
-        dist, _ = _dist_punto_a_seg_2d(px, py, bx0, by0, bx1, by1)
-        if dist <= radio:
-            if pz_min is None or pz < pz_min:
-                pz_min = pz
-    if pz_min is None:
+    t_min: float | None = None
+    t_max: float | None = None
+
+    def _acum(iv: tuple[float, float] | None) -> None:
+        nonlocal t_min, t_max
+        if iv is None:
+            return
+        a, b = max(0.0, iv[0]), min(1.0, iv[1])
+        if a > b + 1e-12:
+            return
+        if t_min is None or a < t_min:
+            t_min = a
+        if t_max is None or b > t_max:
+            t_max = b
+
+    # 1) Tapas circulares en extremos B0 y B1
+    _acum(_intervalo_en_circulo(ax0, ay0, vx, vy, bx0, by0, r2))
+    _acum(_intervalo_en_circulo(ax0, ay0, vx, vy, bx1, by1, r2))
+
+    # 2) Banda rectangular exacta a lo largo de B0 -> B1 (cápsula completa)
+    l2 = wx * wx + wy * wy
+    if l2 > 1e-12:
+        l_b = math.sqrt(l2)
+        dx0 = ax0 - bx0
+        dy0 = ay0 - by0
+        # Proyección longitudinal: 0 <= (A(t)-B0)·w <= |w|^2
+        iv_long = _intervalo_lineal_en_rango(vx * wx + vy * wy, dx0 * wx + dy0 * wy, 0.0, l2)
+        if iv_long is not None:
+            # Distancia perpendicular: -radio*|w| <= (A(t)-B0) x w <= +radio*|w|
+            banda = radio * l_b
+            iv_perp = _intervalo_lineal_en_rango(vx * wy - vy * wx, dx0 * wy - dy0 * wx, -banda, banda)
+            if iv_perp is not None:
+                a = max(iv_long[0], iv_perp[0])
+                b = min(iv_long[1], iv_perp[1])
+                if a <= b + 1e-12:
+                    _acum((a, b))
+
+    if t_min is None or t_max is None:
         return None
-    return pz_min - z_ext
+    # z(t) es lineal en t -> su mínimo en [t_min, t_max] siempre ocurre en uno de los dos extremos
+    z_a = az0 + (az1 - az0) * t_min
+    z_b = az0 + (az1 - az0) * t_max
+    return min(z_a, z_b) - z_ext
 
 
 _resolver_ij_desde_r = resolver_ij_desde_r
@@ -424,7 +550,7 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - z_capa) >= UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (round(z_max_pieza_actual * 1000) - round(z_capa * 1000)) >= round(UMBRAL_BAJADA_Z_PIEZA_MM * 1000)
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
@@ -580,16 +706,17 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
         if es_extrusion:
             es_arco = cmd in ("G2", "G3") and (i_off is not None or j_off is not None)
             if vio_capas and (cambio_xy or es_arco):
+                umbral_um = round(UMBRAL_BAJADA_Z_PIEZA_MM * 1000)
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - pz_nue) >= UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (round(z_max_pieza_actual * 1000) - round(pz_nue * 1000)) >= umbral_um
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
                     z_max_pieza_actual = pz_nue
                 if pieza_origen is not None and pieza_actual != pieza_origen:
-                    if (z_max_por_pieza_viva.get(pieza_origen, 0.0) - pz_nue) >= UMBRAL_BAJADA_Z_PIEZA_MM:
+                    if (round(z_max_por_pieza_viva.get(pieza_origen, 0.0) * 1000) - round(pz_nue * 1000)) >= umbral_um:
                         piezas_terminadas_secuencial.add(pieza_origen)
                     _evaluar_traslados_entre_piezas(
                         traslados_pendientes, segmentos_extr, indice_celdas, pos_ultima_extrusion, traslados_riesgosos

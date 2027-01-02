@@ -7,10 +7,10 @@
 # name = "Replix Check"
 # description = "Read-only G-code pre-flight (by-object low-clearance travel check, multi-material bed/fan/PA checks), Max Flowrate caliper, and optional printer CSV telemetry comparison inside OrcaSlicer."
 # author = "3DREPLIX"
-# version = "0.4.0"
+# version = "0.4.1"
 # ///
 # SPDX-License-Identifier: Apache-2.0
-"""Replix Check v0.4.0 — Plugin nativo todo-en-uno para OrcaSlicer 2.5+.
+"""Replix Check v0.4.1 — Plugin nativo todo-en-uno para OrcaSlicer 2.5+.
 
 Generado automáticamente por `scripts/empaquetar_plugin_orca.py` desde los módulos puros
 de `replix_check/`. 100 % biblioteca estándar, sólo lectura, sin red, sin exec/eval.
@@ -18,7 +18,7 @@ de `replix_check/`. 100 % biblioteca estándar, sólo lectura, sin red, sin exec
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 
 # ==========================================================================
@@ -565,6 +565,17 @@ def leer_metadatos_lineas(
     if retraccion is None:
         retraccion = _valor_slot_float("retract_length")
     diam_fil_meta = _valor_slot_float("filament_diameter")
+    pa_hab_por_slot = [
+        p.strip().strip('"').strip("'").lower()
+        for p in re.split(r"[;,]", limpiar_texto_valor(ajustes_seguros.get("enable_pressure_advance")))
+        if p.strip()
+    ]
+    pa_val_por_slot = _parsear_lista_floats_opcional(ajustes_seguros.get("pressure_advance"))
+    fan_min_por_slot = _parsear_lista_floats_opcional(ajustes_seguros.get("fan_min_speed"))
+    fan_max_por_slot = _parsear_lista_floats_opcional(ajustes_seguros.get("fan_max_speed"))
+    retraccion_por_slot = _parsear_lista_floats_opcional(
+        ajustes_seguros.get("retraction_length") or ajustes_seguros.get("retract_length")
+    )
 
     return {
         "archivo": nombre,
@@ -604,9 +615,14 @@ def leer_metadatos_lineas(
         "modelo_impresora_gcode": limpiar_texto_valor(ajustes_seguros.get("printer_model")),
         "pa_habilitado": _valor_slot_str("enable_pressure_advance"),
         "pa_valor": _valor_slot_float("pressure_advance"),
+        "pa_habilitado_por_slot": pa_hab_por_slot,
+        "pa_valor_por_slot": pa_val_por_slot,
         "fan_min_pct": _valor_slot_float("fan_min_speed"),
         "fan_max_pct": _valor_slot_float("fan_max_speed"),
+        "fan_min_por_slot": fan_min_por_slot,
+        "fan_max_por_slot": fan_max_por_slot,
         "retraccion_mm": retraccion,
+        "retraccion_por_slot": retraccion_por_slot,
         "brim_type": limpiar_texto_valor(ajustes_seguros.get("brim_type")) or None,
         "brim_width_mm": primer_numero(ajustes_seguros.get("brim_width")),
         "colores_filamento": extraer_colores_filamento(ajustes_seguros),
@@ -1359,6 +1375,82 @@ def _extraer_nombre_exclude_object(codigo: str) -> str | None:
     return None
 
 
+def _celdas_supercover(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    tam: float = TAM_CELDA_MM,
+) -> list[tuple[int, int]]:
+    """Devuelve todas las celdas de la rejilla tocadas por el segmento (supercover 2D exacto)."""
+    ix0 = int(math.floor(x0 / tam))
+    iy0 = int(math.floor(y0 / tam))
+    ix1 = int(math.floor(x1 / tam))
+    iy1 = int(math.floor(y1 / tam))
+    if ix0 == ix1 and iy0 == iy1:
+        return [(ix0, iy0)]
+
+    celdas: list[tuple[int, int]] = [(ix0, iy0)]
+    dx = x1 - x0
+    dy = y1 - y0
+    step_x = 1 if dx > 0 else (-1 if dx < 0 else 0)
+    step_y = 1 if dy > 0 else (-1 if dy < 0 else 0)
+
+    if step_x != 0:
+        borde_x = (ix0 + (1 if step_x > 0 else 0)) * tam
+        t_max_x = (borde_x - x0) / dx
+        t_delta_x = abs(tam / dx)
+    else:
+        t_max_x = float("inf")
+        t_delta_x = float("inf")
+
+    if step_y != 0:
+        borde_y = (iy0 + (1 if step_y > 0 else 0)) * tam
+        t_max_y = (borde_y - y0) / dy
+        t_delta_y = abs(tam / dy)
+    else:
+        t_max_y = float("inf")
+        t_delta_y = float("inf")
+
+    ix, iy = ix0, iy0
+    max_iter = abs(ix1 - ix0) + abs(iy1 - iy0) + 4
+    for _ in range(max_iter):
+        if ix == ix1 and iy == iy1:
+            break
+        if abs(t_max_x - t_max_y) <= 1e-12:
+            # Cruce exacto por esquina: incluir ambas celdas ortogonales adyacentes (supercover)
+            if ix != ix1:
+                celdas.append((ix + step_x, iy))
+            if iy != iy1:
+                celdas.append((ix, iy + step_y))
+            if ix != ix1:
+                ix += step_x
+                t_max_x += t_delta_x
+            if iy != iy1:
+                iy += step_y
+                t_max_y += t_delta_y
+            celdas.append((ix, iy))
+        elif t_max_x < t_max_y:
+            if ix == ix1:
+                iy += step_y
+                t_max_y += t_delta_y
+            else:
+                ix += step_x
+                t_max_x += t_delta_x
+            celdas.append((ix, iy))
+        else:
+            if iy == iy1:
+                ix += step_x
+                t_max_x += t_delta_x
+            else:
+                iy += step_y
+                t_max_y += t_delta_y
+            celdas.append((ix, iy))
+    if (ix1, iy1) != celdas[-1]:
+        celdas.append((ix1, iy1))
+    return celdas
+
+
 def _registrar_segmento_en_mapa(
     segmentos: list[tuple[float, float, float, float, float, str]],
     indice_celdas: dict[tuple[int, int], list[int]],
@@ -1369,32 +1461,15 @@ def _registrar_segmento_en_mapa(
     z: float,
     pieza_id: str,
 ) -> bool:
-    """Registra un segmento 2D extruido en el índice espacial de celdas; False si alcanza el tope."""
+    """Registra un segmento 2D extruido en el índice espacial de celdas (supercover); False si alcanza el tope."""
     if len(segmentos) >= MAX_SEGMENTOS_MAPA:
         return False
     idx = len(segmentos)
     segmentos.append((x0, y0, x1, y1, z, pieza_id))
-    dx = x1 - x0
-    dy = y1 - y0
-    if abs(dx) <= TAM_CELDA_MM and abs(dy) <= TAM_CELDA_MM:
-        c0 = (int(math.floor(x0 / TAM_CELDA_MM)), int(math.floor(y0 / TAM_CELDA_MM)))
-        indice_celdas.setdefault(c0, []).append(idx)
-        c1 = (int(math.floor(x1 / TAM_CELDA_MM)), int(math.floor(y1 / TAM_CELDA_MM)))
-        if c1 != c0:
-            indice_celdas.setdefault(c1, []).append(idx)
-        return True
-
-    pasos = int(max(abs(dx), abs(dy)) / PASO_MUESTREO_EXTRUSION_MM) + 1
-    inv = 1.0 / pasos
-    celdas_vistos: set[tuple[int, int]] = set()
-    for i in range(pasos + 1):
-        t = i * inv
-        clave = (
-            int(math.floor((x0 + dx * t) / TAM_CELDA_MM)),
-            int(math.floor((y0 + dy * t) / TAM_CELDA_MM)),
-        )
-        if clave not in celdas_vistos:
-            celdas_vistos.add(clave)
+    celdas_vistas: set[tuple[int, int]] = set()
+    for clave in _celdas_supercover(x0, y0, x1, y1, TAM_CELDA_MM):
+        if clave not in celdas_vistas:
+            celdas_vistas.add(clave)
             indice_celdas.setdefault(clave, []).append(idx)
     return True
 
@@ -1419,6 +1494,52 @@ def _dist_punto_a_seg_2d(
     return math.hypot(px - proj_x, py - proj_y), t
 
 
+def _intervalo_lineal_en_rango(
+    coef: float,
+    const: float,
+    lo: float,
+    hi: float,
+) -> tuple[float, float] | None:
+    """Devuelve el subintervalo de `t` en `[0, 1]` que cumple `lo <= coef*t + const <= hi`."""
+    eps = 1e-12
+    if abs(coef) <= eps:
+        return (0.0, 1.0) if (lo - eps <= const <= hi + eps) else None
+    t0 = (lo - const) / coef
+    t1 = (hi - const) / coef
+    if t0 > t1:
+        t0, t1 = t1, t0
+    a = max(0.0, t0)
+    b = min(1.0, t1)
+    return (a, b) if a <= b + eps else None
+
+
+def _intervalo_en_circulo(
+    ax0: float,
+    ay0: float,
+    vx: float,
+    vy: float,
+    cx: float,
+    cy: float,
+    r2: float,
+) -> tuple[float, float] | None:
+    """Devuelve el subintervalo de `t` en `[0, 1]` donde `||A(t) - C||^2 <= r2`."""
+    dx = ax0 - cx
+    dy = ay0 - cy
+    a = vx * vx + vy * vy
+    c = dx * dx + dy * dy - r2
+    if a <= 1e-12:
+        return (0.0, 1.0) if c <= 1e-12 else None
+    b = 2.0 * (dx * vx + dy * vy)
+    disc = b * b - 4.0 * a * c
+    if disc < -1e-12:
+        return None
+    sq = math.sqrt(max(0.0, disc))
+    inv = 0.5 / a
+    t0 = max(0.0, (-b - sq) * inv)
+    t1 = min(1.0, (-b + sq) * inv)
+    return (t0, t1) if t0 <= t1 + 1e-12 else None
+
+
 def _min_holgura_seg_a_seg(
     ax0: float,
     ay0: float,
@@ -1433,40 +1554,61 @@ def _min_holgura_seg_a_seg(
     z_ext: float,
     radio: float,
 ) -> float | None:
-    """Devuelve la peor holgura Z si el traslado A pasa a <= `radio` (XY) de la extrusión B."""
+    """Devuelve la peor holgura Z minimizada sobre TODO el intervalo XY donde A(t) entra a <= `radio` de B."""
     if max(ax0, ax1) + radio < min(bx0, bx1) or min(ax0, ax1) - radio > max(bx0, bx1):
         return None
     if max(ay0, ay1) + radio < min(by0, by1) or min(ay0, ay1) - radio > max(by0, by1):
         return None
 
-    pz_min: float | None = None
     vx = ax1 - ax0
     vy = ay1 - ay0
     wx = bx1 - bx0
     wy = by1 - by0
-    denom = vx * wy - vy * wx
-    if abs(denom) > 1e-12:
-        dx = bx0 - ax0
-        dy = by0 - ay0
-        t = (dx * wy - dy * wx) / denom
-        u = (dx * vy - dy * vx) / denom
-        if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
-            pz_min = az0 + (az1 - az0) * t
+    r2 = radio * radio
 
-    for qx, qy in ((bx0, by0), (bx1, by1)):
-        dist, t_a = _dist_punto_a_seg_2d(qx, qy, ax0, ay0, ax1, ay1)
-        if dist <= radio:
-            pz = az0 + (az1 - az0) * t_a
-            if pz_min is None or pz < pz_min:
-                pz_min = pz
-    for px, py, pz in ((ax0, ay0, az0), (ax1, ay1, az1)):
-        dist, _ = _dist_punto_a_seg_2d(px, py, bx0, by0, bx1, by1)
-        if dist <= radio:
-            if pz_min is None or pz < pz_min:
-                pz_min = pz
-    if pz_min is None:
+    t_min: float | None = None
+    t_max: float | None = None
+
+    def _acum(iv: tuple[float, float] | None) -> None:
+        nonlocal t_min, t_max
+        if iv is None:
+            return
+        a, b = max(0.0, iv[0]), min(1.0, iv[1])
+        if a > b + 1e-12:
+            return
+        if t_min is None or a < t_min:
+            t_min = a
+        if t_max is None or b > t_max:
+            t_max = b
+
+    # 1) Tapas circulares en extremos B0 y B1
+    _acum(_intervalo_en_circulo(ax0, ay0, vx, vy, bx0, by0, r2))
+    _acum(_intervalo_en_circulo(ax0, ay0, vx, vy, bx1, by1, r2))
+
+    # 2) Banda rectangular exacta a lo largo de B0 -> B1 (cápsula completa)
+    l2 = wx * wx + wy * wy
+    if l2 > 1e-12:
+        l_b = math.sqrt(l2)
+        dx0 = ax0 - bx0
+        dy0 = ay0 - by0
+        # Proyección longitudinal: 0 <= (A(t)-B0)·w <= |w|^2
+        iv_long = _intervalo_lineal_en_rango(vx * wx + vy * wy, dx0 * wx + dy0 * wy, 0.0, l2)
+        if iv_long is not None:
+            # Distancia perpendicular: -radio*|w| <= (A(t)-B0) x w <= +radio*|w|
+            banda = radio * l_b
+            iv_perp = _intervalo_lineal_en_rango(vx * wy - vy * wx, dx0 * wy - dy0 * wx, -banda, banda)
+            if iv_perp is not None:
+                a = max(iv_long[0], iv_perp[0])
+                b = min(iv_long[1], iv_perp[1])
+                if a <= b + 1e-12:
+                    _acum((a, b))
+
+    if t_min is None or t_max is None:
         return None
-    return pz_min - z_ext
+    # z(t) es lineal en t -> su mínimo en [t_min, t_max] siempre ocurre en uno de los dos extremos
+    z_a = az0 + (az1 - az0) * t_min
+    z_b = az0 + (az1 - az0) * t_max
+    return min(z_a, z_b) - z_ext
 
 
 _resolver_ij_desde_r = resolver_ij_desde_r
@@ -1709,7 +1851,7 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - z_capa) >= UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (round(z_max_pieza_actual * 1000) - round(z_capa * 1000)) >= round(UMBRAL_BAJADA_Z_PIEZA_MM * 1000)
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
@@ -1865,16 +2007,17 @@ def revisar_traslados_por_objeto(lineas: Iterable[str]) -> dict[str, Any]:
         if es_extrusion:
             es_arco = cmd in ("G2", "G3") and (i_off is not None or j_off is not None)
             if vio_capas and (cambio_xy or es_arco):
+                umbral_um = round(UMBRAL_BAJADA_Z_PIEZA_MM * 1000)
                 if (
                     not usa_marcas_objeto
                     and z_max_pieza_actual is not None
-                    and (z_max_pieza_actual - pz_nue) >= UMBRAL_BAJADA_Z_PIEZA_MM
+                    and (round(z_max_pieza_actual * 1000) - round(pz_nue * 1000)) >= umbral_um
                 ):
                     indice_pieza_z += 1
                     pieza_actual = f"pieza_{indice_pieza_z}"
                     z_max_pieza_actual = pz_nue
                 if pieza_origen is not None and pieza_actual != pieza_origen:
-                    if (z_max_por_pieza_viva.get(pieza_origen, 0.0) - pz_nue) >= UMBRAL_BAJADA_Z_PIEZA_MM:
+                    if (round(z_max_por_pieza_viva.get(pieza_origen, 0.0) * 1000) - round(pz_nue * 1000)) >= umbral_um:
                         piezas_terminadas_secuencial.add(pieza_origen)
                     _evaluar_traslados_entre_piezas(
                         traslados_pendientes, segmentos_extr, indice_celdas, pos_ultima_extrusion, traslados_riesgosos
@@ -2048,7 +2191,7 @@ from pathlib import Path
 from typing import Any
 
 
-HIST_FLUJO_BIN_MM3S = 0.05
+HIST_FLUJO_BIN_MM3S = 0.01
 
 _RE_CMD_MOV_ORCA = re.compile(r"^G0*([0-3])(?=\s|[XYZEFIJR]|$)(.*)$", re.IGNORECASE)
 _RE_CMD_G92_ORCA = re.compile(r"^G0*92(?=\s|[XYZE]|$)(.*)$", re.IGNORECASE)
@@ -2211,7 +2354,7 @@ def _analizar_plan_desde_lineas(
             if (
                 not usa_marcas_objeto
                 and z_max_obj_actual is not None
-                and (z_max_obj_actual - z_marc) >= 0.15
+                and (round(z_max_obj_actual * 1000) - round(z_marc * 1000)) >= 150
             ):
                 obj_idx_actual += 1
                 z_max_obj_actual = z_marc
@@ -2456,59 +2599,60 @@ def _analizar_plan_desde_lineas(
                     if seg_len_real > 1e-4:
                         movimientos_extrusion_count += 1
                     es_aux_huella = bool(tipo_linea_actual and any(tok in tipo_linea_actual.lower() for tok in _tipos_aux_huella))
-                    if not es_aux_huella:
-                        bo = bounds_obj.get(oi_act)
-                        if bo is None:
-                            bounds_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max, pz_phys, pz_phys]
+                    if seg_len_real > 1e-4:
+                        if not es_aux_huella:
+                            bo = bounds_obj.get(oi_act)
+                            if bo is None:
+                                bounds_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max, pz_phys, pz_phys]
+                            else:
+                                bo[0] = min(bo[0], sx_min)
+                                bo[1] = max(bo[1], sx_max)
+                                bo[2] = min(bo[2], sy_min)
+                                bo[3] = max(bo[3], sy_max)
+                                bo[4] = min(bo[4], pz_phys)
+                                bo[5] = max(bo[5], pz_phys)
+                        xr = x_rango_por_capa.get(capa_num)
+                        if xr is None:
+                            x_rango_por_capa[capa_num] = [sx_min, sx_max]
                         else:
-                            bo[0] = min(bo[0], sx_min)
-                            bo[1] = max(bo[1], sx_max)
-                            bo[2] = min(bo[2], sy_min)
-                            bo[3] = max(bo[3], sy_max)
-                            bo[4] = min(bo[4], pz_phys)
-                            bo[5] = max(bo[5], pz_phys)
-                    xr = x_rango_por_capa.get(capa_num)
-                    if xr is None:
-                        x_rango_por_capa[capa_num] = [sx_min, sx_max]
-                    else:
-                        xr[0] = min(xr[0], sx_min)
-                        xr[1] = max(xr[1], sx_max)
-                    if not es_aux_huella and pz_phys > 0:
-                        z_c1_obj = z_primera_capa_por_obj.get(oi_act)
-                        if z_c1_obj is None:
-                            z_primera_capa_por_obj[oi_act] = pz_phys
-                            z_c1_obj = pz_phys
-                        if abs(pz_phys - z_c1_obj) <= 0.05:
-                            c1_largo_extr_mm += seg_len_real
-                            bo1 = c1_bounds_por_obj.get(oi_act)
-                            if bo1 is None:
-                                c1_bounds_por_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max]
-                            else:
-                                bo1[0] = min(bo1[0], sx_min)
-                                bo1[1] = max(bo1[1], sx_max)
-                                bo1[2] = min(bo1[2], sy_min)
-                                bo1[3] = max(bo1[3], sy_max)
-                            if c1_bounds is None:
-                                c1_bounds = [sx_min, sx_max, sy_min, sy_max]
-                            else:
-                                c1_bounds[0] = min(c1_bounds[0], sx_min)
-                                c1_bounds[1] = max(c1_bounds[1], sx_max)
-                                c1_bounds[2] = min(c1_bounds[2], sy_min)
-                                c1_bounds[3] = max(c1_bounds[3], sy_max)
-                            c1_tramos_vistos += 1
-                            if len(c1_tramos_muestra) < 96:
-                                c1_tramos_muestra.append([round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)])
-                            elif c1_tramos_vistos % max(2, c1_tramos_vistos // 96) == 0:
-                                c1_tramos_muestra[c1_tramos_vistos % 96] = [round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)]
+                            xr[0] = min(xr[0], sx_min)
+                            xr[1] = max(xr[1], sx_max)
+                        if not es_aux_huella and pz_phys > 0:
+                            z_c1_obj = z_primera_capa_por_obj.get(oi_act)
+                            if z_c1_obj is None:
+                                z_primera_capa_por_obj[oi_act] = pz_phys
+                                z_c1_obj = pz_phys
+                            if abs(pz_phys - z_c1_obj) <= 0.05:
+                                c1_largo_extr_mm += seg_len_real
+                                bo1 = c1_bounds_por_obj.get(oi_act)
+                                if bo1 is None:
+                                    c1_bounds_por_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max]
+                                else:
+                                    bo1[0] = min(bo1[0], sx_min)
+                                    bo1[1] = max(bo1[1], sx_max)
+                                    bo1[2] = min(bo1[2], sy_min)
+                                    bo1[3] = max(bo1[3], sy_max)
+                                if c1_bounds is None:
+                                    c1_bounds = [sx_min, sx_max, sy_min, sy_max]
+                                else:
+                                    c1_bounds[0] = min(c1_bounds[0], sx_min)
+                                    c1_bounds[1] = max(c1_bounds[1], sx_max)
+                                    c1_bounds[2] = min(c1_bounds[2], sy_min)
+                                    c1_bounds[3] = max(c1_bounds[3], sy_max)
+                                c1_tramos_vistos += 1
+                                if len(c1_tramos_muestra) < 96:
+                                    c1_tramos_muestra.append([round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)])
+                                elif c1_tramos_vistos % max(2, c1_tramos_vistos // 96) == 0:
+                                    c1_tramos_muestra[c1_tramos_vistos % 96] = [round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)]
                 if f_actual and f_actual > 0 and pos_x is not None and pos_y is not None and nx is not None and ny is not None:
                     if es_arco and (i_off is not None or j_off is not None):
                         dist = longitud_arco_xy(pos_x, pos_y, nx, ny, i_off or 0.0, j_off or 0.0, es_horario)
                     else:
                         dist = math.hypot(nx - pos_x, ny - pos_y)
-                    if dist >= 0.5:  # ignorar micro-segmentos que inflan ruido numérico
+                    if dist >= 0.05:  # integrar micro-segmentos de curvas/arcos sin perder flujo real ni tiempo
                         vel_mm_s = f_actual / 60.0
                         dt_s = dist / vel_mm_s
-                        if dt_s > 0.002:
+                        if dt_s > 0.0002:
                             vol_mm3 = de * area_fil
                             flujo_mm3s = vol_mm3 / dt_s
                             # Filtrar picos imposibles de purga (>120 mm³/s)
@@ -2518,7 +2662,7 @@ def _analizar_plan_desde_lineas(
                                     z_max_obj_actual = z_actual
                                 tiempo_extr_por_capa[capa_num] = tiempo_extr_por_capa.get(capa_num, 0.0) + dt_s
                                 vol_extr_por_capa[capa_num] = vol_extr_por_capa.get(capa_num, 0.0) + vol_mm3
-                                b_key = round(math.floor(flujo_mm3s / HIST_FLUJO_BIN_MM3S) * HIST_FLUJO_BIN_MM3S, 3)
+                                b_key = round(flujo_mm3s, 2)
                                 bin_acc = hist_flujo_bins.get(b_key)
                                 if bin_acc is None:
                                     hist_flujo_bins[b_key] = [dt_s, flujo_mm3s * dt_s]
@@ -4103,7 +4247,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-VERSION_MOTOR = "0.4.0"
+VERSION_MOTOR = "0.4.1"
 
 _RUTAS_ORCA: dict[str, dict[str, str]] = {
     "TRASLADO_BAJO_POR_OBJETO": {
@@ -4361,7 +4505,12 @@ TOLERANCIA_HEURISTICA_PERFIL = 1.15
 MATERIALES_CAMARA = frozenset({"asa", "abs", "pa", "pc", "ppa"})
 CAMARA_REF_MIN_C = {"asa": 45.0, "abs": 45.0, "pa": 45.0, "pc": 55.0, "ppa": 55.0}
 
-_PATRON_FIBRA = re.compile(r"(?:^|[\s\-_])(?:CF|GF)(?:$|[\s\-_])|carbon|fibra", re.IGNORECASE)
+_PATRON_FIBRA = re.compile(
+    r"(?:^|[\s\-_/])(?:CF|GF)\d{0,2}(?:$|[\s\-_/,;])"
+    r"|\bcarbon(?:o)?[\s\-]+(?:fib(?:er|re|ra)|filled|reinforc)"
+    r"|\b(?:fibra\s+de\s+(?:carbono|vidrio)|glass[\s\-]+fib(?:er|re)|fiberglass|kevlar|aramid)\b",
+    re.IGNORECASE,
+)
 _PATRON_GLOW = re.compile(r"(?:^|[\s\-_])(?:glow|fosforescente|luminoso)(?:$|[\s\-_])", re.IGNORECASE)
 _RE_HEX_STRICT = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$")
 
@@ -4823,26 +4972,101 @@ def diagnosticar(
             "origen": "G-CODE",
         })
 
-    # R1.6 Pressure Advance extremo en extrusor directo (se omite si retracción >= 3 mm sugiere Bowden)
+    # R1.6 Pressure Advance extremo en extrusor directo (evaluado por slot activo cuando hay varios)
     pa_hab_raw = str(meta.get("pa_habilitado") or "").strip().lower()
     pa_activo = pa_hab_raw in ("1", "true", "yes", "on")
     pa_val = meta.get("pa_valor")
     retraccion_val = meta.get("retraccion_mm")
-    es_posible_bowden = retraccion_val is not None and retraccion_val >= 3.0
-    if pa_activo and pa_val is not None and pa_val > 0.12 and not es_posible_bowden:
-        _subir_color("AMARILLO")
-        avisos_r1.append({
-            "codigo": "PA_ALTO_POSIBLE_BOWDEN",
-            "severidad": "AMARILLO",
-            "titulo": f"Pressure Advance alto ({pa_val:.3f})",
-            "detalle": "Valores > 0.12 en extrusor directo pueden abrir huecos en esquinas; confirma si es extrusor Bowden.",
-            "origen": "G-CODE",
-        })
+    pa_hab_slots = meta.get("pa_habilitado_por_slot") or []
+    pa_val_slots = meta.get("pa_valor_por_slot") or []
+    ret_slots = meta.get("retraccion_por_slot") or []
+    mats_slots = meta.get("materiales_lista") or []
+    slots_usados_idx = meta.get("slots_usados") or []
+    indices_eval = (
+        slots_usados_idx
+        if slots_usados_idx
+        else (list(range(len(mats_slots))) if len(mats_slots) > 1 else [])
+    )
 
-    # R1.7 Ventilador constante vs. polímero (usa fan_min_pct para no confundir con ráfagas en puentes/voladizos)
+    def _slot_val(lista: list[Any], idx: int, fallback: Any) -> Any:
+        if idx < len(lista) and lista[idx] is not None:
+            return lista[idx]
+        if len(lista) == 1 and lista[0] is not None:
+            return lista[0]
+        return fallback
+
+    if len(indices_eval) > 1 and (len(pa_val_slots) > 1 or len(pa_hab_slots) > 1):
+        for s_idx in indices_eval:
+            ph_s = str(_slot_val(pa_hab_slots, s_idx, pa_hab_raw) or "").strip().lower() in ("1", "true", "yes", "on")
+            pv_s = _slot_val(pa_val_slots, s_idx, pa_val)
+            rt_s = _slot_val(ret_slots, s_idx, retraccion_val)
+            if ph_s and pv_s is not None and pv_s > 0.12 and not (rt_s is not None and rt_s >= 3.0):
+                _subir_color("AMARILLO")
+                avisos_r1.append({
+                    "codigo": "PA_ALTO_POSIBLE_BOWDEN",
+                    "severidad": "AMARILLO",
+                    "titulo": f"Pressure Advance alto ({pv_s:.3f}) en T{s_idx + 1}",
+                    "detalle": "Valores > 0.12 en extrusor directo pueden abrir huecos en esquinas; confirma si es extrusor Bowden.",
+                    "origen": "G-CODE",
+                })
+                break
+    else:
+        es_posible_bowden = retraccion_val is not None and retraccion_val >= 3.0
+        if pa_activo and pa_val is not None and pa_val > 0.12 and not es_posible_bowden:
+            _subir_color("AMARILLO")
+            avisos_r1.append({
+                "codigo": "PA_ALTO_POSIBLE_BOWDEN",
+                "severidad": "AMARILLO",
+                "titulo": f"Pressure Advance alto ({pa_val:.3f})",
+                "detalle": "Valores > 0.12 en extrusor directo pueden abrir huecos en esquinas; confirma si es extrusor Bowden.",
+                "origen": "G-CODE",
+            })
+
+    # R1.7 Ventilador constante vs. polímero (evaluado individualmente por slot activo en multimaterial)
     fan_min = meta.get("fan_min_pct")
     fan_max = meta.get("fan_max_pct")
-    if familia_mat in MATERIALES_CAMARA:
+    fan_min_slots = meta.get("fan_min_por_slot") or []
+    fan_max_slots = meta.get("fan_max_por_slot") or []
+    if len(indices_eval) > 1 and (len(fan_min_slots) > 1 or len(fan_max_slots) > 1):
+        ya_aviso_tec = False
+        ya_aviso_pla = False
+        for s_idx in indices_eval:
+            mat_s = mats_slots[s_idx] if s_idx < len(mats_slots) else ""
+            fam_s = _familia_material(mat_s)
+            fmin_s = _slot_val(fan_min_slots, s_idx, None)
+            fmax_s = _slot_val(fan_max_slots, s_idx, None)
+            if fam_s in MATERIALES_CAMARA and not ya_aviso_tec:
+                if fmin_s is not None and fmin_s > 35.0:
+                    _subir_color("AMARILLO")
+                    avisos_r1.append({
+                        "codigo": "VENTILADOR_ALTO_TECNICO",
+                        "severidad": "AMARILLO",
+                        "titulo": f"Ventilador constante en {fmin_s:.0f} % para {fam_s.upper()} (T{s_idx + 1})",
+                        "detalle": "Enfriamiento constante > 35 % en polímeros técnicos aumenta riesgo de warping y menor unión entre capas.",
+                        "origen": "G-CODE",
+                    })
+                    ya_aviso_tec = True
+                elif fmin_s is None and fmax_s is not None and fmax_s > 55.0:
+                    _subir_color("AMARILLO")
+                    avisos_r1.append({
+                        "codigo": "VENTILADOR_ALTO_TECNICO",
+                        "severidad": "AMARILLO",
+                        "titulo": f"Ventilador hasta {fmax_s:.0f} % en {fam_s.upper()} (T{s_idx + 1})",
+                        "detalle": "Verifica que este enfriamiento sólo aplique a puentes/voladizos y no a capas normales.",
+                        "origen": "G-CODE",
+                    })
+                    ya_aviso_tec = True
+            elif fam_s == "pla" and not ya_aviso_pla and fmax_s is not None and fmax_s <= 0.0:
+                _subir_color("AMARILLO")
+                avisos_r1.append({
+                    "codigo": "VENTILADOR_APAGADO_PLA",
+                    "severidad": "AMARILLO",
+                    "titulo": f"Ventilador de capa en 0 % para PLA (T{s_idx + 1})",
+                    "detalle": "Sin enfriamiento en PLA los voladizos y puentes suelen deformarse.",
+                    "origen": "G-CODE",
+                })
+                ya_aviso_pla = True
+    elif familia_mat in MATERIALES_CAMARA:
         if fan_min is not None and fan_min > 35.0:
             _subir_color("AMARILLO")
             avisos_r1.append({
@@ -6003,6 +6227,42 @@ def construir_resumen_tarjetita(resultado: dict[str, Any]) -> dict[str, Any]:
         })
         slot_sin_lim_agregado = True
 
+    # Si el diagnóstico principal proviene de telemetría CSV (caída térmica, fusión o ritmo),
+    # reflejarlo en las tarjetas del dock para jamás mostrar «Review» junto a «No conflicts».
+    cuello_tipo = str(cuello.get("tipo") or "")
+    cuello_sev = str(cuello.get("severidad") or "")
+    if not es_solo_perfil and cuello_tipo in ("TERMICO_CALENTADOR", "ZONA_FUSION_BOQUILLA", "RITMO_EJES") and cuello_sev in ("ROJO", "AMARILLO"):
+        if cuello_tipo == "TERMICO_CALENTADOR":
+            c_ico = "temp"
+            c_tit_es = "Caída térmica del calentador (CSV)"
+            c_tit_en = "Heater temperature drop (CSV)"
+            c_acc_es = "Revisa PID, termistor o flujo máximo"
+            c_acc_en = "Check PID, thermistor, or flow cap"
+        elif cuello_tipo == "ZONA_FUSION_BOQUILLA":
+            c_ico = "flow"
+            c_tit_es = "Límite de zona de fusión / extrusor"
+            c_tit_en = "Melt-zone / extruder limit"
+            c_acc_es = "Baja flujo máximo en Filamento"
+            c_acc_en = "Lower max volumetric speed"
+        else:
+            c_ico = "warn"
+            c_tit_es = "Impresión más lenta que el plan (CSV)"
+            c_tit_en = "Print slower than slicer plan (CSV)"
+            c_acc_es = "Revisa aceleración / jerk en perfil"
+            c_acc_en = "Check accel / jerk limits"
+        items.insert(0, {
+            "codigo": cuello_tipo,
+            "severidad": cuello_sev,
+            "icono": c_ico,
+            "titulo_es": c_tit_es,
+            "titulo_en": c_tit_en,
+            "accion_es": c_acc_es,
+            "accion_en": c_acc_en,
+            "z_mm": None,
+            "capa": None,
+            "origen": "MEDIDO",
+        })
+
     # Si sólo falta CAMARA_NO_DEFINIDA (sin hallazgos reales ni secuencia desconocida),
     # no subir el dock a AVISO ni disparar notificación (coherente con el OK verde de Nivel 2).
     seq_no_decl = any(a.get("codigo") == "SECUENCIA_NO_DECLARADA" for a in faltantes)
@@ -6045,7 +6305,7 @@ def construir_resumen_tarjetita(resultado: dict[str, Any]) -> dict[str, Any]:
         dibujo = "choque"
     elif cod_prim in ("VENTILADOR_ALTO_TECNICO", "VENTILADOR_APAGADO_PLA"):
         dibujo = "ventilador"
-    elif cod_prim in ("SALTO_TERMICO_C1_C2", "CAMA_FRIA_MATERIAL_TECNICO", "PLA_CAMA_ALTA_MULTIMATERIAL"):
+    elif cod_prim in ("SALTO_TERMICO_C1_C2", "CAMA_FRIA_MATERIAL_TECNICO", "PLA_CAMA_ALTA_MULTIMATERIAL", "TERMICO_CALENTADOR"):
         dibujo = "temperatura"
     elif es_solo_perfil:
         dibujo = "perfil"
@@ -7162,7 +7422,7 @@ h1.hero-title {
   gap: 6px; margin-top: 6px;
 }
 .side-col:has(#sec-telemetry:not(.hidden)) .height-report-list {
-  max-height: 112px;
+  max-height: 176px;
 }
 .side-section { min-width: 0; }
 .side-h2 {
@@ -7538,7 +7798,7 @@ h1.hero-title {
             </svg>
           </span>
           <span>Replix <span class="brand-accent">Check</span></span>
-          <span id="brand-version" class="ver-badge mono">v0.4.0</span>
+          <span id="brand-version" class="ver-badge mono">v0.4.1</span>
         </div>
         <i class="sep"></i>
         <span class="flex file-chip" id="file-chip">
@@ -8697,7 +8957,7 @@ function esPruebaFlujoMaximo() {
 function resolverAlturaLocal(escalones, alt) {
   if (!escalones || !escalones.length || alt == null) return null;
   const zVals = escalones.map(e => e.z_hasta).filter(z => z != null && isFinite(Number(z))).map(Number);
-  if (zVals.length && alt > Math.max(...zVals) + 0.5) return null;
+  if (zVals.length && (alt <= 0 || alt > Math.max(...zVals) + 0.05)) return null;
   let falla = null, sano = null;
   for (let i = 0; i < escalones.length; i++) {
     const e = escalones[i];
@@ -8765,8 +9025,43 @@ function cuelloActual(m) {
   const techoEff = m.techo != null ? m.techo : m.tope;
   const altOrig = DATOS.flujo?.altura_vernier_mm ?? null;
   if (state.medidoOverride == null && state.alturaMm === altOrig) return bn;
+  if (techoEff == null) {
+    const zMax = obtenerZMax();
+    const fuera = state.alturaMm != null && zMax > 0 && state.alturaMm > zMax + 0.05;
+    return {
+      ...bn,
+      titulo: "Max Flowrate",
+      resumen: fuera
+        ? t("hrOutOfRange").replace("{z}", zMax.toFixed(2))
+        : t(state.alturaMm == null ? "measureFirst" : "noCleanStep")
+    };
+  }
+  if (bn.tipo === "SOLO_PREVUELO") {
+    const tieneTel = DATOS.capa_evaluacion === "CAPA_2_TELEMETRIA";
+    const cal = (DATOS.componentes || {}).calentador || {};
+    const fallaTxt = m.falla != null ? `${Number(m.falla).toFixed(1)} mm³/s` : `${Number(techoEff).toFixed(1)} mm³/s`;
+    if (tieneTel && cal.estado === "OK") {
+      return {
+        ...bn,
+        tipo: "ZONA_FUSION_BOQUILLA",
+        regla: "R4",
+        severidad: "AMARILLO",
+        titulo: "Posible límite de zona de fusión / extrusor",
+        resumen: `Sin caída térmica sostenida en telemetría; la falla en ${fallaTxt} apunta a capacidad de fusión o empuje del extrusor.`,
+        accion: `Usa ${Number(m.s || techoEff).toFixed(1)} mm³/s (Velocidad) o ${Number(m.q || techoEff).toFixed(1)} mm³/s (Calidad) en OrcaSlicer.`
+      };
+    }
+    return {
+      ...bn,
+      tipo: "TOPE_VERNIER_SIN_TELEMETRIA",
+      regla: "R2",
+      severidad: "INFO",
+      titulo: `Tope físico medido: ${Number(techoEff).toFixed(1)} mm³/s`,
+      resumen: `Falla en ${fallaTxt} (sin telemetría CSV para separar calentador vs. zona de fusión).`,
+      accion: `Ajusta filament_max_volumetric_speed a ${Number(m.s || techoEff).toFixed(1)} mm³/s (Velocidad).`
+    };
+  }
   if (!["TOPE_VERNIER_SIN_TELEMETRIA", "ZONA_FUSION_BOQUILLA"].includes(bn.tipo)) return bn;
-  if (techoEff == null) return { ...bn, titulo: "Max Flowrate", resumen: t(state.alturaMm == null ? "measureFirst" : "noCleanStep") };
   const titulo = (bn.titulo || "").replace(/[\d.]+ mm³\/s/, `${Number(techoEff).toFixed(1)} mm³/s`);
   const resumen = (bn.resumen || "").replace(/la falla en [\d.]+ mm³\/s/i,
     m.falla == null ? "El tope medido" : `La falla en ${Number(m.falla).toFixed(1)} mm³/s`);
@@ -8873,8 +9168,7 @@ function onHeightInput(v) {
   if (v === "" || v == null) { clearHeight(); return; }
   const n = parseFloat(v);
   if (!isFinite(n) || n < 0) return;
-  const zMax = obtenerZMax();
-  state.alturaMm = zMax > 0 && n > zMax + 0.5 ? +(zMax + 0.5).toFixed(2) : +n.toFixed(2);
+  state.alturaMm = +n.toFixed(2);
   state.objIdxSel = null;
   if (esPruebaFlujoMaximo()) state.medidoOverride = null;
   state.copiedMsg = "";
@@ -8973,7 +9267,7 @@ function margenActual(m) {
   const mo = DATOS.margen_operativo || {};
   const gFlow = DATOS.grafica_flujo_capas || {};
   const tarjM = (DATOS.resumen_tarjetita && DATOS.resumen_tarjetita.metricas) ? DATOS.resumen_tarjetita.metricas : {};
-  const limNoComp = tarjM.limite_comparable === false;
+  const limNoComp = tarjM.limite_comparable === false || !!gFlow.flujo_perfil_es_minimo_multislot;
   const declarado = limNoComp ? null : (mo.declarado_mm3s != null ? Number(mo.declarado_mm3s) : (m.pref != null ? Number(m.pref) : null));
   const origenDeclarado = limNoComp ? "G-CODE" : (mo.origen_declarado || (declarado != null ? "G-CODE" : "NO_EVALUABLE"));
   const gcodeP98 = mo.gcode_p98_mm3s != null ? Number(mo.gcode_p98_mm3s) : (mo.gcode_pico_mm3s != null ? Number(mo.gcode_pico_mm3s) : (m.sliceP98 != null ? Number(m.sliceP98) : null));
@@ -9579,7 +9873,7 @@ function construirAporteAnonimo() {
   const avisos = avisosEfectivos(m, mg).map(a => a.codigo);
   return {
     schema: "replix-check-community-v1",
-    version: DATOS.version || "0.4.0",
+    version: DATOS.version || "0.4.1",
     slicer: sanitizarTextoComunidad((ctx.laminador && ctx.laminador.nombre) ? `${ctx.laminador.nombre} ${ctx.laminador.version || ""}`.trim() : "OrcaSlicer") || "OrcaSlicer",
     calibration_type: pr.reconocida ? (pr.tipo || null) : null,
     calibration_unit: m.unidad || null,
@@ -9699,7 +9993,9 @@ function renderMenus() {
 function renderPlotFlow(gFlow, insp) {
   const pts = gFlow.puntos || [];
   if (!pts.length) return "";
-  const lim = gFlow.limite_perfil_mm3s != null ? Number(gFlow.limite_perfil_mm3s) : 0;
+  const lim = gFlow.flujo_perfil_es_minimo_multislot
+    ? 0
+    : (gFlow.limite_perfil_mm3s != null ? Number(gFlow.limite_perfil_mm3s) : 0);
   const vals = pts.map(p => Number(p.flujo_mm3s || 0));
   const rawMax = Math.max(...vals, lim > 0 ? lim * 1.15 : 0, 8);
   const stepY = rawMax <= 12 ? 2 : (rawMax <= 24 ? 4 : (rawMax <= 40 ? 5 : 10));
@@ -10342,12 +10638,14 @@ function construirHojaPdf() {
   const kpiFlowSub = techoPdf != null
     ? `${t("quality")} ${fmt(m.q)} · ${t("speed")} ${fmt(m.s)} [${etiquetaOrigen("DERIVADO")}]`
     : (gFlow.pico_max_mm3s != null ? `${t("chartPeak")} ${fmt(gFlow.pico_max_mm3s)} mm³/s (L${gFlow.capa_pico_max || "?"}) [G-CODE]` : `[${etiquetaOrigen("NO_EVALUABLE")}]`);
-  const kpiProfVal = m.pref != null ? `${fmt(m.pref)} mm³/s` : "—";
+  const kpiProfVal = mg.limNoComp
+    ? (state.lang === "en" ? "Not comparable" : "No comparable")
+    : (m.pref != null ? `${fmt(m.pref)} mm³/s` : "—");
   const kpiProfSub = esPruebaFlujoMaximo()
     ? (techoPdf != null ? `${t("mtCalibRec")} ${fmt(m.active)} mm³/s (${mg.objetivoPct}%) [${etiquetaOrigen("DERIVADO")}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`)
     : ((mg.margenPct != null)
         ? `${t("mtMargin")} ${mg.margenPct > 0 ? "+" : ""}${mg.margenPct.toFixed(1)} % @ ${mg.objetivoPct}% [${etiquetaOrigen("DERIVADO")}]`
-        : ((m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / ${state.lang === "en" ? "profile" : "perfil"} [${etiquetaOrigen(mg.origenDeclarado)}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`));
+        : ((!mg.limNoComp && m.sliceP98 != null && m.pref) ? `${Math.round((m.sliceP98 / m.pref) * 100)} % P98 / ${state.lang === "en" ? "profile" : "perfil"} [${etiquetaOrigen(mg.origenDeclarado)}]` : `[${etiquetaOrigen(mg.origenDeclarado)}]`));
   const tC1 = aj.nozzle_temperature_initial_layer_actual;
   const tC = aj.nozzle_temperature;
   const kpiTempVal = tC != null ? `${Math.round(tC)} °C` : "—";
@@ -10557,7 +10855,7 @@ function render() {
 
   // Textos del header y menú Opciones
   const verEl = document.getElementById("brand-version");
-  if (verEl) verEl.textContent = `v${DATOS.version || "0.4.0"}`;
+  if (verEl) verEl.textContent = `v${DATOS.version || "0.4.1"}`;
   document.getElementById("lbl-open-gcode").textContent = t("openGcode");
   document.getElementById("lbl-options").textContent = t("optionsBtn");
   document.getElementById("lbl-opt-prof").textContent = t("optProf");
@@ -11346,7 +11644,7 @@ _PLANTILLA_DOCK_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Replix Check v0.4.0</title>
+<title>Replix Check v0.4.1</title>
 <style>
 :root {
   --bg: #171A1F;
@@ -11983,8 +12281,11 @@ function renderDockMetricsGrid(tarj, ctx, isEn) {
   const picoVal = picoNum != null
     ? `${picoNum.toFixed(1)}${limComp != null ? ` / ${limComp.toFixed(0)}` : ""} mm³/s`
     : limTxt;
+  const capasSuf = met.capas
+    ? ` · ${met.capas} ${isEn ? (Number(met.capas) === 1 ? "layer" : "layers") : (Number(met.capas) === 1 ? "capa" : "capas")}`
+    : "";
   const hCapas = (met.z_max_mm != null || met.capas != null)
-    ? `${met.z_max_mm != null ? `${Number(met.z_max_mm).toFixed(1)} mm` : "—"}${met.capas ? ` · ${met.capas}c` : ""}`
+    ? `${met.z_max_mm != null ? `${Number(met.z_max_mm).toFixed(1)} mm` : "—"}${capasSuf}`
     : capaTxt;
   const durTxt = fmtDurCorto(met.duracion_planeada_s);
   const tieneFan = met.fan_max_pct != null;
@@ -12013,7 +12314,7 @@ function renderDock() {
   const d = DOCK_DATOS || {};
   const ctx = d.contexto || {};
   const geom = d.geometria_trayectorias || {};
-  const tarj = d.resumen_tarjetita || { version: d.version || "0.4.0", estado: "LISTO", dibujo_tipo: "listo", hallazgos: [], metricas: {} };
+  const tarj = d.resumen_tarjetita || { version: d.version || "0.4.1", estado: "LISTO", dibujo_tipo: "listo", hallazgos: [], metricas: {} };
   const est = tarj.estado || "LISTO";
   const met = tarj.metricas || {};
 
@@ -12145,7 +12446,7 @@ function renderDock() {
       <div class="dock-brand">
         ${DOCK_LOGO_SVG}
         <span class="dock-name">Replix <span>Check</span></span>
-        <span class="dock-ver">v${dockEsc(tarj.version || "0.4.0")}</span>
+        <span class="dock-ver">v${dockEsc(tarj.version || "0.4.1")}</span>
       </div>
       <div class="head-right">
         <span class="pill ${pillCls}">${dockEsc(pillTxt)}</span>
@@ -12346,6 +12647,7 @@ class _EstadoCompartido:
         self.ultima_telemetria: dict[str, Any] | None = None
         self.ultimo_hardware: dict[str, Any] = {}
         self.ultimo_resultado: dict[str, Any] | None = None
+        self.ultimo_laminado_comparable: dict[str, Any] | None = None
 
     def _etiqueta_slice(self, analisis: dict[str, Any], prefijo: str = "Slice detectado") -> str:
         capas = analisis.get("total_capas_gcode") or (analisis.get("meta") or {}).get("total_capas_encabezado")
@@ -12391,7 +12693,7 @@ class _EstadoCompartido:
             sha_nuevo = (analisis.get("meta") or {}).get("sha256_16")
             if sha_prev is None or sha_nuevo is None or sha_prev != sha_nuevo:
                 self.ultima_telemetria = None
-            res_anterior = self.ultimo_resultado
+            res_anterior = self.ultimo_laminado_comparable or self.ultimo_resultado
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
             diff_ant = calcular_diff_laminados(res_anterior, res)
             if diff_ant is not None and isinstance(res.get("resumen_tarjetita"), dict):
@@ -12399,6 +12701,8 @@ class _EstadoCompartido:
             self.ultimo_analisis = analisis
             self.ultimo_hardware = hw
             self.ultimo_resultado = res
+            if not (res.get("contexto") or {}).get("solo_perfil"):
+                self.ultimo_laminado_comparable = res
             self.version += 1
             self.fuente = self._etiqueta_slice(analisis, prefijo=prefijo_fuente)
             return res, self.version, self.fuente
@@ -12426,9 +12730,19 @@ class _EstadoCompartido:
                 self.fuente = f"CSV sin filas activas: {archivo_csv}"
             return res, self.version, self.fuente
 
-    def guardar_perfil_vivo(self, preset_info: dict[str, Any]) -> tuple[dict[str, Any], int, str]:
+    def guardar_perfil_vivo(
+        self,
+        preset_info: dict[str, Any],
+        *,
+        limpiar_telemetria: bool = False,
+        limpiar_comparable: bool = False,
+    ) -> tuple[dict[str, Any], int, str]:
         analisis, hw = construir_analisis_desde_preset(preset_info)
         with self._lock:
+            if limpiar_telemetria:
+                self.ultima_telemetria = None
+            if limpiar_comparable:
+                self.ultimo_laminado_comparable = None
             self.ultimo_hardware = hw
             self.ultimo_analisis = analisis
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
@@ -12465,6 +12779,7 @@ class _GestorDockOrca:
         self.generacion_laminado: int = 0
         self.generacion_analizada: int = -1
         self.pendiente_publicar_ui: bool = False
+        self.placa_invalidada_sin_slice: bool = False
         self.sha_ultimo_slice: str = ""
         self.hw_vivo_cache: dict[str, Any] = {}
         self.aviso_estado_dock: str | None = None
@@ -12480,6 +12795,7 @@ class _GestorDockOrca:
             self.generacion_laminado = 0
             self.generacion_analizada = -1
             self.pendiente_publicar_ui = False
+            self.placa_invalidada_sin_slice = False
             self.sha_ultimo_slice = ""
             self.hw_vivo_cache = {}
             self.aviso_estado_dock = None
@@ -12680,18 +12996,32 @@ class _GestorDockOrca:
         except Exception:
             return False
 
-    def _invalidar_a_perfil(self, host_orca: Any | None, aviso: str | None = None) -> None:
+    def _invalidar_a_perfil(
+        self,
+        host_orca: Any | None,
+        aviso: str | None = None,
+        *,
+        limpiar_telemetria: bool = True,
+        limpiar_comparable: bool = False,
+        marcar_placa_sin_slice: bool = False,
+    ) -> None:
         """Limpia SIEMPRE el laminado previo al cambiar placa/proyecto o cancelar (incluso sin preset disponible)."""
         with self._lock:
             self.generacion_laminado += 1
             self.pendiente_publicar_ui = False
+            if marcar_placa_sin_slice:
+                self.placa_invalidada_sin_slice = True
         try:
             preset = leer_preset_vivo_orca(host_orca)
         except Exception:
             preset = {}
         if preset:
             self.actualizar_hw_vivo(preset)
-        res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset or {})
+        res, ver, fuente = _ESTADO.guardar_perfil_vivo(
+            preset or {},
+            limpiar_telemetria=limpiar_telemetria,
+            limpiar_comparable=limpiar_comparable,
+        )
         self._postear_en_paneles({"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": False})
         if aviso:
             self._postear_en_paneles({"type": "estado", "texto": aviso})
@@ -12714,6 +13044,7 @@ class _GestorDockOrca:
                 self.generacion_laminado += 1
                 self.laminando = True
                 self.pendiente_publicar_ui = False
+                self.placa_invalidada_sin_slice = False
                 self.aviso_estado_dock = None
             return
 
@@ -12747,13 +13078,19 @@ class _GestorDockOrca:
                 return
 
             # Si el usuario laminó pero psGCodePostProcess aún no corrió (corre al exportar/enviar),
-            # invalidar el reporte de la pieza anterior para jamás mostrar un «Listo» viejo.
+            # invalidar el reporte de la pieza anterior conservando la referencia comparable para `2->0 cruces`.
             msg_def = aviso_err or "Laminado nuevo: exporta/envía con Slicing pipeline o abre el .gcode."
-            self._invalidar_a_perfil(host_orca, aviso=msg_def)
+            self._invalidar_a_perfil(host_orca, aviso=msg_def, limpiar_telemetria=True, limpiar_comparable=False)
             return
 
         if nombre in ("PresetSelected", "ProjectOpened", "NewProject", "PlateSelected"):
-            self._invalidar_a_perfil(host_orca)
+            cambio_placa_o_proy = nombre in ("ProjectOpened", "NewProject", "PlateSelected")
+            self._invalidar_a_perfil(
+                host_orca,
+                limpiar_telemetria=True,
+                limpiar_comparable=cambio_placa_o_proy,
+                marcar_placa_sin_slice=cambio_placa_o_proy,
+            )
 
     def _postear_en_paneles(self, payload: dict[str, Any]) -> bool:
         dock_vivo = False
@@ -13208,6 +13545,7 @@ def procesar_gcode_post_laminado(gcode_path: str | Path) -> dict[str, Any]:
     """Ejecutado por el hook oficial `psGCodePostProcess` (hilo worker, carpeta pre-aprobada, 0 popups, 0 UI)."""
     with _DOCK._lock:
         gen_inicio = _DOCK.generacion_laminado
+        placa_invalidada = _DOCK.placa_invalidada_sin_slice
     analisis = analizar_gcode_orca(gcode_path)
     hw_cache = _DOCK.obtener_hw_vivo_cache()
     meta_gc = analisis.get("meta") or {}
@@ -13219,8 +13557,8 @@ def procesar_gcode_post_laminado(gcode_path: str | Path) -> dict[str, Any]:
         "pipeline_activo": True,
     }
     with _DOCK._lock:
-        if _DOCK.generacion_laminado != gen_inicio:
-            # El usuario cambió de placa o inició otro laminado mientras analizaba: descartar sin pisar estado
+        if placa_invalidada or _DOCK.placa_invalidada_sin_slice or _DOCK.generacion_laminado != gen_inicio:
+            # El usuario cambió de placa/proyecto antes o durante el hook: descartar sin pisar el estado activo
             return diagnosticar(analisis, hardware=hw_post)
         res, _, _ = _ESTADO.guardar_laminado(analisis, hardware=hw_post, prefijo_fuente="Slice Orca")
         sha16 = str((res.get("contexto") or {}).get("sha256_16") or "")

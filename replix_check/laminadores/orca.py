@@ -39,7 +39,7 @@ from replix_check.laminadores.traslados import (
     revisar_traslados_por_objeto,
 )
 
-HIST_FLUJO_BIN_MM3S = 0.05
+HIST_FLUJO_BIN_MM3S = 0.01
 
 _RE_CMD_MOV_ORCA = re.compile(r"^G0*([0-3])(?=\s|[XYZEFIJR]|$)(.*)$", re.IGNORECASE)
 _RE_CMD_G92_ORCA = re.compile(r"^G0*92(?=\s|[XYZE]|$)(.*)$", re.IGNORECASE)
@@ -202,7 +202,7 @@ def _analizar_plan_desde_lineas(
             if (
                 not usa_marcas_objeto
                 and z_max_obj_actual is not None
-                and (z_max_obj_actual - z_marc) >= 0.15
+                and (round(z_max_obj_actual * 1000) - round(z_marc * 1000)) >= 150
             ):
                 obj_idx_actual += 1
                 z_max_obj_actual = z_marc
@@ -447,59 +447,60 @@ def _analizar_plan_desde_lineas(
                     if seg_len_real > 1e-4:
                         movimientos_extrusion_count += 1
                     es_aux_huella = bool(tipo_linea_actual and any(tok in tipo_linea_actual.lower() for tok in _tipos_aux_huella))
-                    if not es_aux_huella:
-                        bo = bounds_obj.get(oi_act)
-                        if bo is None:
-                            bounds_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max, pz_phys, pz_phys]
+                    if seg_len_real > 1e-4:
+                        if not es_aux_huella:
+                            bo = bounds_obj.get(oi_act)
+                            if bo is None:
+                                bounds_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max, pz_phys, pz_phys]
+                            else:
+                                bo[0] = min(bo[0], sx_min)
+                                bo[1] = max(bo[1], sx_max)
+                                bo[2] = min(bo[2], sy_min)
+                                bo[3] = max(bo[3], sy_max)
+                                bo[4] = min(bo[4], pz_phys)
+                                bo[5] = max(bo[5], pz_phys)
+                        xr = x_rango_por_capa.get(capa_num)
+                        if xr is None:
+                            x_rango_por_capa[capa_num] = [sx_min, sx_max]
                         else:
-                            bo[0] = min(bo[0], sx_min)
-                            bo[1] = max(bo[1], sx_max)
-                            bo[2] = min(bo[2], sy_min)
-                            bo[3] = max(bo[3], sy_max)
-                            bo[4] = min(bo[4], pz_phys)
-                            bo[5] = max(bo[5], pz_phys)
-                    xr = x_rango_por_capa.get(capa_num)
-                    if xr is None:
-                        x_rango_por_capa[capa_num] = [sx_min, sx_max]
-                    else:
-                        xr[0] = min(xr[0], sx_min)
-                        xr[1] = max(xr[1], sx_max)
-                    if not es_aux_huella and pz_phys > 0:
-                        z_c1_obj = z_primera_capa_por_obj.get(oi_act)
-                        if z_c1_obj is None:
-                            z_primera_capa_por_obj[oi_act] = pz_phys
-                            z_c1_obj = pz_phys
-                        if abs(pz_phys - z_c1_obj) <= 0.05:
-                            c1_largo_extr_mm += seg_len_real
-                            bo1 = c1_bounds_por_obj.get(oi_act)
-                            if bo1 is None:
-                                c1_bounds_por_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max]
-                            else:
-                                bo1[0] = min(bo1[0], sx_min)
-                                bo1[1] = max(bo1[1], sx_max)
-                                bo1[2] = min(bo1[2], sy_min)
-                                bo1[3] = max(bo1[3], sy_max)
-                            if c1_bounds is None:
-                                c1_bounds = [sx_min, sx_max, sy_min, sy_max]
-                            else:
-                                c1_bounds[0] = min(c1_bounds[0], sx_min)
-                                c1_bounds[1] = max(c1_bounds[1], sx_max)
-                                c1_bounds[2] = min(c1_bounds[2], sy_min)
-                                c1_bounds[3] = max(c1_bounds[3], sy_max)
-                            c1_tramos_vistos += 1
-                            if len(c1_tramos_muestra) < 96:
-                                c1_tramos_muestra.append([round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)])
-                            elif c1_tramos_vistos % max(2, c1_tramos_vistos // 96) == 0:
-                                c1_tramos_muestra[c1_tramos_vistos % 96] = [round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)]
+                            xr[0] = min(xr[0], sx_min)
+                            xr[1] = max(xr[1], sx_max)
+                        if not es_aux_huella and pz_phys > 0:
+                            z_c1_obj = z_primera_capa_por_obj.get(oi_act)
+                            if z_c1_obj is None:
+                                z_primera_capa_por_obj[oi_act] = pz_phys
+                                z_c1_obj = pz_phys
+                            if abs(pz_phys - z_c1_obj) <= 0.05:
+                                c1_largo_extr_mm += seg_len_real
+                                bo1 = c1_bounds_por_obj.get(oi_act)
+                                if bo1 is None:
+                                    c1_bounds_por_obj[oi_act] = [sx_min, sx_max, sy_min, sy_max]
+                                else:
+                                    bo1[0] = min(bo1[0], sx_min)
+                                    bo1[1] = max(bo1[1], sx_max)
+                                    bo1[2] = min(bo1[2], sy_min)
+                                    bo1[3] = max(bo1[3], sy_max)
+                                if c1_bounds is None:
+                                    c1_bounds = [sx_min, sx_max, sy_min, sy_max]
+                                else:
+                                    c1_bounds[0] = min(c1_bounds[0], sx_min)
+                                    c1_bounds[1] = max(c1_bounds[1], sx_max)
+                                    c1_bounds[2] = min(c1_bounds[2], sy_min)
+                                    c1_bounds[3] = max(c1_bounds[3], sy_max)
+                                c1_tramos_vistos += 1
+                                if len(c1_tramos_muestra) < 96:
+                                    c1_tramos_muestra.append([round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)])
+                                elif c1_tramos_vistos % max(2, c1_tramos_vistos // 96) == 0:
+                                    c1_tramos_muestra[c1_tramos_vistos % 96] = [round(px0, 1), round(py0, 1), round(px1, 1), round(py1, 1)]
                 if f_actual and f_actual > 0 and pos_x is not None and pos_y is not None and nx is not None and ny is not None:
                     if es_arco and (i_off is not None or j_off is not None):
                         dist = longitud_arco_xy(pos_x, pos_y, nx, ny, i_off or 0.0, j_off or 0.0, es_horario)
                     else:
                         dist = math.hypot(nx - pos_x, ny - pos_y)
-                    if dist >= 0.5:  # ignorar micro-segmentos que inflan ruido numérico
+                    if dist >= 0.05:  # integrar micro-segmentos de curvas/arcos sin perder flujo real ni tiempo
                         vel_mm_s = f_actual / 60.0
                         dt_s = dist / vel_mm_s
-                        if dt_s > 0.002:
+                        if dt_s > 0.0002:
                             vol_mm3 = de * area_fil
                             flujo_mm3s = vol_mm3 / dt_s
                             # Filtrar picos imposibles de purga (>120 mm³/s)
@@ -509,7 +510,7 @@ def _analizar_plan_desde_lineas(
                                     z_max_obj_actual = z_actual
                                 tiempo_extr_por_capa[capa_num] = tiempo_extr_por_capa.get(capa_num, 0.0) + dt_s
                                 vol_extr_por_capa[capa_num] = vol_extr_por_capa.get(capa_num, 0.0) + vol_mm3
-                                b_key = round(math.floor(flujo_mm3s / HIST_FLUJO_BIN_MM3S) * HIST_FLUJO_BIN_MM3S, 3)
+                                b_key = round(flujo_mm3s, 2)
                                 bin_acc = hist_flujo_bins.get(b_key)
                                 if bin_acc is None:
                                     hist_flujo_bins[b_key] = [dt_s, flujo_mm3s * dt_s]

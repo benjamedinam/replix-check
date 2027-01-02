@@ -174,6 +174,7 @@ class _EstadoCompartido:
         self.ultima_telemetria: dict[str, Any] | None = None
         self.ultimo_hardware: dict[str, Any] = {}
         self.ultimo_resultado: dict[str, Any] | None = None
+        self.ultimo_laminado_comparable: dict[str, Any] | None = None
 
     def _etiqueta_slice(self, analisis: dict[str, Any], prefijo: str = "Slice detectado") -> str:
         capas = analisis.get("total_capas_gcode") or (analisis.get("meta") or {}).get("total_capas_encabezado")
@@ -219,7 +220,7 @@ class _EstadoCompartido:
             sha_nuevo = (analisis.get("meta") or {}).get("sha256_16")
             if sha_prev is None or sha_nuevo is None or sha_prev != sha_nuevo:
                 self.ultima_telemetria = None
-            res_anterior = self.ultimo_resultado
+            res_anterior = self.ultimo_laminado_comparable or self.ultimo_resultado
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
             diff_ant = calcular_diff_laminados(res_anterior, res)
             if diff_ant is not None and isinstance(res.get("resumen_tarjetita"), dict):
@@ -227,6 +228,8 @@ class _EstadoCompartido:
             self.ultimo_analisis = analisis
             self.ultimo_hardware = hw
             self.ultimo_resultado = res
+            if not (res.get("contexto") or {}).get("solo_perfil"):
+                self.ultimo_laminado_comparable = res
             self.version += 1
             self.fuente = self._etiqueta_slice(analisis, prefijo=prefijo_fuente)
             return res, self.version, self.fuente
@@ -254,9 +257,19 @@ class _EstadoCompartido:
                 self.fuente = f"CSV sin filas activas: {archivo_csv}"
             return res, self.version, self.fuente
 
-    def guardar_perfil_vivo(self, preset_info: dict[str, Any]) -> tuple[dict[str, Any], int, str]:
+    def guardar_perfil_vivo(
+        self,
+        preset_info: dict[str, Any],
+        *,
+        limpiar_telemetria: bool = False,
+        limpiar_comparable: bool = False,
+    ) -> tuple[dict[str, Any], int, str]:
         analisis, hw = construir_analisis_desde_preset(preset_info)
         with self._lock:
+            if limpiar_telemetria:
+                self.ultima_telemetria = None
+            if limpiar_comparable:
+                self.ultimo_laminado_comparable = None
             self.ultimo_hardware = hw
             self.ultimo_analisis = analisis
             res = diagnosticar(analisis, telemetria=self.ultima_telemetria, hardware=hw)
@@ -293,6 +306,7 @@ class _GestorDockOrca:
         self.generacion_laminado: int = 0
         self.generacion_analizada: int = -1
         self.pendiente_publicar_ui: bool = False
+        self.placa_invalidada_sin_slice: bool = False
         self.sha_ultimo_slice: str = ""
         self.hw_vivo_cache: dict[str, Any] = {}
         self.aviso_estado_dock: str | None = None
@@ -308,6 +322,7 @@ class _GestorDockOrca:
             self.generacion_laminado = 0
             self.generacion_analizada = -1
             self.pendiente_publicar_ui = False
+            self.placa_invalidada_sin_slice = False
             self.sha_ultimo_slice = ""
             self.hw_vivo_cache = {}
             self.aviso_estado_dock = None
@@ -508,18 +523,32 @@ class _GestorDockOrca:
         except Exception:
             return False
 
-    def _invalidar_a_perfil(self, host_orca: Any | None, aviso: str | None = None) -> None:
+    def _invalidar_a_perfil(
+        self,
+        host_orca: Any | None,
+        aviso: str | None = None,
+        *,
+        limpiar_telemetria: bool = True,
+        limpiar_comparable: bool = False,
+        marcar_placa_sin_slice: bool = False,
+    ) -> None:
         """Limpia SIEMPRE el laminado previo al cambiar placa/proyecto o cancelar (incluso sin preset disponible)."""
         with self._lock:
             self.generacion_laminado += 1
             self.pendiente_publicar_ui = False
+            if marcar_placa_sin_slice:
+                self.placa_invalidada_sin_slice = True
         try:
             preset = leer_preset_vivo_orca(host_orca)
         except Exception:
             preset = {}
         if preset:
             self.actualizar_hw_vivo(preset)
-        res, ver, fuente = _ESTADO.guardar_perfil_vivo(preset or {})
+        res, ver, fuente = _ESTADO.guardar_perfil_vivo(
+            preset or {},
+            limpiar_telemetria=limpiar_telemetria,
+            limpiar_comparable=limpiar_comparable,
+        )
         self._postear_en_paneles({"type": "datos", "datos": res, "version": ver, "fuente": fuente, "laminando": False})
         if aviso:
             self._postear_en_paneles({"type": "estado", "texto": aviso})
@@ -542,6 +571,7 @@ class _GestorDockOrca:
                 self.generacion_laminado += 1
                 self.laminando = True
                 self.pendiente_publicar_ui = False
+                self.placa_invalidada_sin_slice = False
                 self.aviso_estado_dock = None
             return
 
@@ -575,13 +605,19 @@ class _GestorDockOrca:
                 return
 
             # Si el usuario laminó pero psGCodePostProcess aún no corrió (corre al exportar/enviar),
-            # invalidar el reporte de la pieza anterior para jamás mostrar un «Listo» viejo.
+            # invalidar el reporte de la pieza anterior conservando la referencia comparable para `2->0 cruces`.
             msg_def = aviso_err or "Laminado nuevo: exporta/envía con Slicing pipeline o abre el .gcode."
-            self._invalidar_a_perfil(host_orca, aviso=msg_def)
+            self._invalidar_a_perfil(host_orca, aviso=msg_def, limpiar_telemetria=True, limpiar_comparable=False)
             return
 
         if nombre in ("PresetSelected", "ProjectOpened", "NewProject", "PlateSelected"):
-            self._invalidar_a_perfil(host_orca)
+            cambio_placa_o_proy = nombre in ("ProjectOpened", "NewProject", "PlateSelected")
+            self._invalidar_a_perfil(
+                host_orca,
+                limpiar_telemetria=True,
+                limpiar_comparable=cambio_placa_o_proy,
+                marcar_placa_sin_slice=cambio_placa_o_proy,
+            )
 
     def _postear_en_paneles(self, payload: dict[str, Any]) -> bool:
         dock_vivo = False
@@ -1036,6 +1072,7 @@ def procesar_gcode_post_laminado(gcode_path: str | Path) -> dict[str, Any]:
     """Ejecutado por el hook oficial `psGCodePostProcess` (hilo worker, carpeta pre-aprobada, 0 popups, 0 UI)."""
     with _DOCK._lock:
         gen_inicio = _DOCK.generacion_laminado
+        placa_invalidada = _DOCK.placa_invalidada_sin_slice
     analisis = analizar_gcode_orca(gcode_path)
     hw_cache = _DOCK.obtener_hw_vivo_cache()
     meta_gc = analisis.get("meta") or {}
@@ -1047,8 +1084,8 @@ def procesar_gcode_post_laminado(gcode_path: str | Path) -> dict[str, Any]:
         "pipeline_activo": True,
     }
     with _DOCK._lock:
-        if _DOCK.generacion_laminado != gen_inicio:
-            # El usuario cambió de placa o inició otro laminado mientras analizaba: descartar sin pisar estado
+        if placa_invalidada or _DOCK.placa_invalidada_sin_slice or _DOCK.generacion_laminado != gen_inicio:
+            # El usuario cambió de placa/proyecto antes o durante el hook: descartar sin pisar el estado activo
             return diagnosticar(analisis, hardware=hw_post)
         res, _, _ = _ESTADO.guardar_laminado(analisis, hardware=hw_post, prefijo_fuente="Slice Orca")
         sha16 = str((res.get("contexto") or {}).get("sha256_16") or "")
